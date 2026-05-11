@@ -45,7 +45,7 @@ DEFIF="$(route -n get default | awk '/interface:/ {print $2}')"
 echo ">> default iface: ${DEFIF}"
 
 echo ">> start tun2socks (creates ${TUN}, forwards via SOCKS5)"
-sudo "${TUN2SOCKS}" -device ${TUN} -proxy "socks5://127.0.0.1:${SOCKS_PORT}" -interface "${DEFIF}" -loglevel warning >/tmp/tun2socks.log 2>&1 &
+sudo "${TUN2SOCKS}" -device ${TUN} -proxy "socks5://127.0.0.1:${SOCKS_PORT}" -interface "${DEFIF}" -loglevel warn >/tmp/tun2socks.log 2>&1 &
 sleep 1
 
 # tun2socks needs an IP on the tun
