@@ -14,11 +14,12 @@ var (
 func main() {
 	flag.Parse()
 	rec := NewFlowRecorder(*cap)
+	live := NewLive()
 
 	go func() {
 		log.Printf("stats http on %s", *statsAddr)
-		log.Fatal(NewStatsServer(rec).Serve(*statsAddr))
+		log.Fatal(NewStatsServer(rec, live).Serve(*statsAddr))
 	}()
 
-	log.Fatal(NewFrameServer(rec).Serve(*frameAddr))
+	log.Fatal(NewFrameServer(rec, live).Serve(*frameAddr))
 }

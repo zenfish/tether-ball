@@ -116,11 +116,12 @@ func pct(sorted []int64, p float64) int64 {
 }
 
 type StatsServer struct {
-	rec *FlowRecorder
+	rec  *FlowRecorder
+	live *Live
 }
 
-func NewStatsServer(rec *FlowRecorder) *StatsServer {
-	return &StatsServer{rec: rec}
+func NewStatsServer(rec *FlowRecorder, live *Live) *StatsServer {
+	return &StatsServer{rec: rec, live: live}
 }
 
 func (s *StatsServer) Serve(addr string) error {
@@ -132,6 +133,10 @@ func (s *StatsServer) Serve(addr string) error {
 	mux.HandleFunc("/summary", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(summarize(s.rec.Snapshot()))
+	})
+	mux.HandleFunc("/live", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(s.live.Snapshot())
 	})
 	return http.ListenAndServe(addr, mux)
 }

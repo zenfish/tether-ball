@@ -26,6 +26,7 @@ type tcpStream struct {
 	id   uint32
 	w    *writer
 	rec  *FlowRecorder
+	live *Live
 	host string
 	port int
 	conn net.Conn
@@ -34,9 +35,9 @@ type tcpStream struct {
 	done bool
 }
 
-func newTCPStream(id uint32, host string, port int, w *writer, rec *FlowRecorder) *tcpStream {
+func newTCPStream(id uint32, host string, port int, w *writer, rec *FlowRecorder, live *Live) *tcpStream {
 	return &tcpStream{
-		id: id, w: w, rec: rec, host: host, port: port,
+		id: id, w: w, rec: rec, live: live, host: host, port: port,
 		flow: Flow{
 			FlowID: id, Proto: "tcp", Dst: host + ":" + strconv.Itoa(port),
 			StartedMs: time.Now().UnixMilli(),
@@ -52,6 +53,7 @@ func (s *tcpStream) open() {
 		s.flow.Error = err.Error()
 		s.flow.DurationMs = time.Since(t0).Milliseconds()
 		s.rec.Add(s.flow)
+		s.live.AddError("tcp", s.flow.Dst, err.Error())
 		s.w.Send(frame.Frame{Type: frame.OpenErr, StreamID: s.id, Payload: []byte(err.Error())})
 		return
 	}
@@ -74,6 +76,7 @@ func (s *tcpStream) readPump() {
 				first = false
 			}
 			s.flow.BytesDown += int64(n)
+			s.live.AddBytes("tcp", s.port, 0, int64(n))
 			payload := make([]byte, n)
 			copy(payload, buf[:n])
 			s.w.Send(frame.Frame{Type: frame.TCPData, StreamID: s.id, Payload: payload})
@@ -94,6 +97,7 @@ func (s *tcpStream) onData(p []byte) {
 		return
 	}
 	s.flow.BytesUp += int64(len(p))
+	s.live.AddBytes("tcp", s.port, int64(len(p)), 0)
 }
 
 func (s *tcpStream) close() {
@@ -116,6 +120,7 @@ type udpStream struct {
 	id      uint32
 	w       *writer
 	rec     *FlowRecorder
+	live    *Live
 	host    string
 	port    int
 	conn    *net.UDPConn
@@ -125,9 +130,9 @@ type udpStream struct {
 	done    bool
 }
 
-func newUDPStream(id uint32, host string, port int, w *writer, rec *FlowRecorder) *udpStream {
+func newUDPStream(id uint32, host string, port int, w *writer, rec *FlowRecorder, live *Live) *udpStream {
 	return &udpStream{
-		id: id, w: w, rec: rec, host: host, port: port,
+		id: id, w: w, rec: rec, live: live, host: host, port: port,
 		flow: Flow{
 			FlowID: id, Proto: "udp", Dst: host + ":" + strconv.Itoa(port),
 			StartedMs: time.Now().UnixMilli(),
@@ -142,6 +147,7 @@ func (s *udpStream) open() {
 	if err != nil {
 		s.flow.Error = err.Error()
 		s.rec.Add(s.flow)
+		s.live.AddError("udp", s.flow.Dst, err.Error())
 		s.w.Send(frame.Frame{Type: frame.OpenErr, StreamID: s.id, Payload: []byte(err.Error())})
 		return
 	}
@@ -161,6 +167,7 @@ func (s *udpStream) readPump() {
 				s.flow.FirstByteMs = time.Now().UnixMilli() - s.flow.StartedMs
 			}
 			s.flow.BytesDown += int64(n)
+			s.live.AddBytes("udp", s.port, 0, int64(n))
 			payload := make([]byte, n)
 			copy(payload, buf[:n])
 			s.w.Send(frame.Frame{Type: frame.UDPData, StreamID: s.id, Payload: payload})
@@ -192,6 +199,7 @@ func (s *udpStream) onData(p []byte) {
 	}
 	s.lastUse = time.Now()
 	s.flow.BytesUp += int64(len(p))
+	s.live.AddBytes("udp", s.port, int64(len(p)), 0)
 }
 
 func (s *udpStream) close() {
@@ -211,11 +219,12 @@ func (s *udpStream) close() {
 }
 
 type FrameServer struct {
-	rec *FlowRecorder
+	rec  *FlowRecorder
+	live *Live
 }
 
-func NewFrameServer(rec *FlowRecorder) *FrameServer {
-	return &FrameServer{rec: rec}
+func NewFrameServer(rec *FlowRecorder, live *Live) *FrameServer {
+	return &FrameServer{rec: rec, live: live}
 }
 
 func (fs *FrameServer) Serve(addr string) error {
@@ -258,7 +267,7 @@ func (fs *FrameServer) handle(c net.Conn) {
 				w.Send(frame.Frame{Type: frame.OpenErr, StreamID: f.StreamID, Payload: []byte(err.Error())})
 				continue
 			}
-			s := newTCPStream(f.StreamID, host, port, w, fs.rec)
+			s := newTCPStream(f.StreamID, host, port, w, fs.rec, fs.live)
 			tcps.Store(f.StreamID, s)
 			go s.open()
 		case frame.TCPData:
@@ -275,7 +284,7 @@ func (fs *FrameServer) handle(c net.Conn) {
 				w.Send(frame.Frame{Type: frame.OpenErr, StreamID: f.StreamID, Payload: []byte(err.Error())})
 				continue
 			}
-			s := newUDPStream(f.StreamID, host, port, w, fs.rec)
+			s := newUDPStream(f.StreamID, host, port, w, fs.rec, fs.live)
 			udps.Store(f.StreamID, s)
 			s.open()
 		case frame.UDPData:

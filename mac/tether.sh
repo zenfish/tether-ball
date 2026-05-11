@@ -78,8 +78,15 @@ sudo route -n add -net 0.0.0.0/1 -interface ${TUN}
 sudo route -n add -net 128.0.0.0/1 -interface ${TUN}
 
 echo ">> ready"
-echo "   stats:    curl -s http://localhost:${STATS_PORT}/summary | jq"
-echo "   shim log: tail -f /tmp/tether-shim.log"
-echo "   tun log:  tail -f /tmp/tun2socks.log"
+echo ""
+echo "   live view (TUI):    ${DIR}/tether-top -c"
+echo "   menubar (SwiftBar): ${DIR}/tether-top -s   (or install plugin: ln -s ${DIR}/swiftbar/tether.1s.sh \"\$HOME/Library/Application Support/SwiftBar/Plugins/\")"
+echo ""
+echo "   REST endpoints (JSON):"
+echo "     curl -s http://localhost:${STATS_PORT}/live    | jq"
+echo "     curl -s http://localhost:${STATS_PORT}/summary | jq"
+echo "     curl -s http://localhost:${STATS_PORT}/stats   | jq"
+echo ""
+echo "   logs: /tmp/tether-shim.log  /tmp/tun2socks.log"
 echo "   ctrl-c to stop"
 wait
