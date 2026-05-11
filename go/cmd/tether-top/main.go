@@ -10,8 +10,10 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 var (
@@ -122,17 +124,45 @@ const (
 	ansiAltOff    = "\x1b[?1049l"
 )
 
+type winsize struct {
+	rows, cols, xpix, ypix uint16
+}
+
+func termSize() (rows, cols int) {
+	ws := winsize{}
+	_, _, errno := syscall.Syscall(
+		syscall.SYS_IOCTL,
+		os.Stdout.Fd(),
+		uintptr(syscall.TIOCGWINSZ),
+		uintptr(unsafe.Pointer(&ws)),
+	)
+	if errno != 0 || ws.rows == 0 {
+		return 24, 80
+	}
+	return int(ws.rows), int(ws.cols)
+}
+
 func runCurses() {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	winch := make(chan os.Signal, 1)
+	signal.Notify(winch, syscall.SIGWINCH)
 	fmt.Print(ansiAltOn + ansiHide)
 	defer fmt.Print(ansiShow + ansiAltOff)
+
+	var rowsAt atomic.Int64
+	var colsAt atomic.Int64
+	r, c := termSize()
+	rowsAt.Store(int64(r))
+	colsAt.Store(int64(c))
 
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
 
+	const errLines = 5
 	render := func() {
 		r, err := fetch()
+		rows := int(rowsAt.Load())
 		var sb strings.Builder
 		sb.WriteString(ansiClear + ansiHome)
 		if err != nil {
@@ -140,6 +170,8 @@ func runCurses() {
 			fmt.Print(sb.String())
 			return
 		}
+
+		// Top section: title, header, totals, per-proto breakdown.
 		sb.WriteString(ansiBold + fmt.Sprintf("tether-top  window=%ds  endpoint=%s", r.WindowSecs, *endpoint) + ansiReset + ansiCEOL + "\n")
 		sb.WriteString(fmt.Sprintf("              %s%-12s%s  %s%-12s%s", ansiYel, "up", ansiReset, ansiGrn, "down", ansiReset) + ansiCEOL + "\n")
 		sb.WriteString(strings.Repeat("─", 50) + ansiCEOL + "\n")
@@ -173,20 +205,38 @@ func runCurses() {
 			}
 		}
 
-		sb.WriteString("\n" + ansiBold + "ERRORS (most recent)" + ansiReset + ansiCEOL + "\n")
+		// Pin ERRORS + ctrl-c to bottom of terminal.
+		// Layout from bottom up:
+		//   row rows     : "ctrl-c to exit"
+		//   row rows-1   : (blank)
+		//   rows rows-2..rows-1-errLines : error rows
+		//   row rows-2-errLines : "ERRORS" header
+		errHeaderRow := rows - 2 - errLines
+		if errHeaderRow < 1 {
+			errHeaderRow = 1
+		}
+		// Move to header row, draw header.
+		sb.WriteString(fmt.Sprintf("\x1b[%d;1H%sERRORS (most recent)%s%s",
+			errHeaderRow, ansiBold, ansiReset, ansiCEOL))
 		errs := r.ErrorsRecent
 		start := 0
-		if len(errs) > 5 {
-			start = len(errs) - 5
+		if len(errs) > errLines {
+			start = len(errs) - errLines
 		}
-		for _, e := range errs[start:] {
-			ts := time.Unix(e.Ts, 0).Format("15:04:05")
-			sb.WriteString(fmt.Sprintf(" %s%s%s %s/%s  %s",
-				ansiDim, ts, ansiReset, e.Proto, e.Dst, e.Error) + ansiCEOL + "\n")
+		shown := errs[start:]
+		for i := 0; i < errLines; i++ {
+			sb.WriteString(fmt.Sprintf("\x1b[%d;1H%s", errHeaderRow+1+i, ansiCEOL))
+			if i < len(shown) {
+				e := shown[i]
+				ts := time.Unix(e.Ts, 0).Format("15:04:05")
+				sb.WriteString(fmt.Sprintf(" %s%s%s %s/%s  %s",
+					ansiDim, ts, ansiReset, e.Proto, e.Dst, e.Error))
+			}
 		}
-		sb.WriteString("\n" + ansiDim + "ctrl-c to exit" + ansiReset + ansiCEOL + "\n")
-		// wipe anything left from a taller previous frame
-		sb.WriteString(ansiCEOS)
+		// ctrl-c on bottom row.
+		sb.WriteString(fmt.Sprintf("\x1b[%d;1H%s%sctrl-c to exit%s%s",
+			rows, ansiCEOL, ansiDim, ansiReset, ansiCEOL))
+
 		fmt.Print(sb.String())
 	}
 
@@ -194,6 +244,11 @@ func runCurses() {
 	for {
 		select {
 		case <-ticker.C:
+			render()
+		case <-winch:
+			r, c := termSize()
+			rowsAt.Store(int64(r))
+			colsAt.Store(int64(c))
 			render()
 		case <-sigs:
 			return
