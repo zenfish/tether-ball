@@ -134,7 +134,7 @@ func runCurses() {
 	render := func() {
 		r, err := fetch()
 		var sb strings.Builder
-		sb.WriteString(ansiHome)
+		sb.WriteString(ansiClear + ansiHome)
 		if err != nil {
 			sb.WriteString(ansiRed + "fetch error: " + err.Error() + ansiReset + ansiCEOL + "\n")
 			fmt.Print(sb.String())
