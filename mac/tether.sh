@@ -8,6 +8,19 @@ STATS_PORT=9999
 SOCKS_PORT=1080
 TUN2SOCKS="${TUN2SOCKS:-$HOME/go/bin/tun2socks}"
 
+# Networks routed via the existing default interface (NOT through phone):
+# loopback, RFC1918 private, link-local, multicast, broadcast, CGNAT.
+EXEMPT_NETS=(
+    127.0.0.0/8
+    10.0.0.0/8
+    172.16.0.0/12
+    192.168.0.0/16
+    169.254.0.0/16
+    100.64.0.0/10
+    224.0.0.0/4
+    255.255.255.255/32
+)
+
 cleanup() {
     echo ">> teardown"
     sudo pkill -f "tun2socks .*${TUN}" 2>/dev/null || true
@@ -17,6 +30,9 @@ cleanup() {
     adb forward --remove tcp:${STATS_PORT} 2>/dev/null || true
     sudo route -n delete -net 0.0.0.0/1 -interface ${TUN} 2>/dev/null || true
     sudo route -n delete -net 128.0.0.0/1 -interface ${TUN} 2>/dev/null || true
+    for net in "${EXEMPT_NETS[@]}"; do
+        sudo route -n delete -net "${net}" 2>/dev/null || true
+    done
 }
 trap cleanup EXIT INT TERM
 
@@ -50,6 +66,12 @@ sleep 1
 
 # tun2socks needs an IP on the tun
 sudo ifconfig ${TUN} 198.18.0.1 198.18.0.2 up
+
+echo ">> exempt private networks (keep on ${DEFIF})"
+for net in "${EXEMPT_NETS[@]}"; do
+    sudo route -n add -net "${net}" -interface "${DEFIF}" 2>/dev/null || \
+        sudo route -n change -net "${net}" -interface "${DEFIF}"
+done
 
 echo ">> route default through ${TUN}"
 sudo route -n add -net 0.0.0.0/1 -interface ${TUN}
