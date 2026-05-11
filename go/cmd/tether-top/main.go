@@ -105,25 +105,28 @@ func humanBps(b int64) string {
 }
 
 const (
-	ansiClear = "\x1b[2J"
-	ansiHome  = "\x1b[H"
-	ansiCEOL  = "\x1b[K"
-	ansiBold  = "\x1b[1m"
-	ansiDim   = "\x1b[2m"
-	ansiRed   = "\x1b[31m"
-	ansiGrn   = "\x1b[32m"
-	ansiYel   = "\x1b[33m"
-	ansiCyan  = "\x1b[36m"
-	ansiReset = "\x1b[0m"
-	ansiHide  = "\x1b[?25l"
-	ansiShow  = "\x1b[?25h"
+	ansiClear     = "\x1b[2J"
+	ansiHome      = "\x1b[H"
+	ansiCEOL      = "\x1b[K"   // clear to end of LINE
+	ansiCEOS      = "\x1b[J"   // clear from cursor to end of SCREEN
+	ansiBold      = "\x1b[1m"
+	ansiDim       = "\x1b[2m"
+	ansiRed       = "\x1b[31m"
+	ansiGrn       = "\x1b[32m"
+	ansiYel       = "\x1b[33m"
+	ansiCyan      = "\x1b[36m"
+	ansiReset     = "\x1b[0m"
+	ansiHide      = "\x1b[?25l"
+	ansiShow      = "\x1b[?25h"
+	ansiAltOn     = "\x1b[?1049h"
+	ansiAltOff    = "\x1b[?1049l"
 )
 
 func runCurses() {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-	defer fmt.Print(ansiShow)
-	fmt.Print(ansiHide)
+	fmt.Print(ansiAltOn + ansiHide)
+	defer fmt.Print(ansiShow + ansiAltOff)
 
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
@@ -181,23 +184,18 @@ func runCurses() {
 			sb.WriteString(fmt.Sprintf(" %s%s%s %s/%s  %s",
 				ansiDim, ts, ansiReset, e.Proto, e.Dst, e.Error) + ansiCEOL + "\n")
 		}
-		// pad blanks to clear bottom of prior frame
-		for i := 0; i < 5-len(errs[start:]); i++ {
-			sb.WriteString(ansiCEOL + "\n")
-		}
 		sb.WriteString("\n" + ansiDim + "ctrl-c to exit" + ansiReset + ansiCEOL + "\n")
+		// wipe anything left from a taller previous frame
+		sb.WriteString(ansiCEOS)
 		fmt.Print(sb.String())
 	}
 
-	fmt.Print(ansiClear)
 	render()
 	for {
 		select {
 		case <-ticker.C:
 			render()
 		case <-sigs:
-			fmt.Print(ansiShow)
-			fmt.Println()
 			return
 		}
 	}
