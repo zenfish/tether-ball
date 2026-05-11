@@ -18,7 +18,6 @@ EXEMPT_NETS=(
     169.254.0.0/16
     100.64.0.0/10
     224.0.0.0/4
-    255.255.255.255/32
 )
 
 cleanup() {
@@ -69,8 +68,9 @@ sudo ifconfig ${TUN} 198.18.0.1 198.18.0.2 up
 
 echo ">> exempt private networks (keep on ${DEFIF})"
 for net in "${EXEMPT_NETS[@]}"; do
-    sudo route -n add -net "${net}" -interface "${DEFIF}" 2>/dev/null || \
-        sudo route -n change -net "${net}" -interface "${DEFIF}"
+    sudo route -n add -net "${net}" -interface "${DEFIF}" >/dev/null 2>&1 || \
+        sudo route -n change -net "${net}" -interface "${DEFIF}" >/dev/null 2>&1 || \
+        echo "   warn: could not exempt ${net}"
 done
 
 echo ">> route default through ${TUN}"
