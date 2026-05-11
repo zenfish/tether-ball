@@ -256,6 +256,20 @@ func runCurses() {
 	}
 }
 
+// SwiftBar supports ANSI escapes when the line has `| ansi=true`.
+// Colors: orange for up (matches Little Snitch), green for down.
+const (
+	sbOrange = "\x1b[38;5;208m"
+	sbGreen  = "\x1b[38;5;46m"
+	sbDim    = "\x1b[2m"
+	sbBold   = "\x1b[1m"
+	sbReset  = "\x1b[0m"
+)
+
+// padBps returns a fixed-width colored bps string, e.g. "▲ \x1b[38;5;208m  1.2 K/s\x1b[0m".
+func upBps(b int64) string   { return fmt.Sprintf("▲ %s%s%s", sbOrange, humanBps(b), sbReset) }
+func downBps(b int64) string { return fmt.Sprintf("▼ %s%s%s", sbGreen, humanBps(b), sbReset) }
+
 func runSwiftbar() {
 	r, err := fetch()
 	if err != nil {
@@ -264,14 +278,17 @@ func runSwiftbar() {
 		fmt.Println("tether-server unreachable: " + err.Error())
 		return
 	}
-	// menubar 2-line label (newline = wraps to two lines in SwiftBar)
-	fmt.Printf("▲ %s\n", strings.TrimSpace(humanBps(r.UpBps)))
-	fmt.Printf("▼ %s\n", strings.TrimSpace(humanBps(r.DownBps)))
+
+	// Menubar label: 2 stacked lines, colored.
+	fmt.Printf("%s | ansi=true font=Menlo size=11\n", upBps(r.UpBps))
+	fmt.Printf("%s | ansi=true font=Menlo size=11\n", downBps(r.DownBps))
+
 	fmt.Println("---")
-	fmt.Printf("window: %ds | font=Menlo size=12\n", r.WindowSecs)
-	fmt.Printf("up: %s   down: %s | font=Menlo size=12 color=#888\n",
-		strings.TrimSpace(humanBps(r.UpBps)), strings.TrimSpace(humanBps(r.DownBps)))
+	fmt.Printf("window: %ds | font=Menlo size=12 color=#888\n", r.WindowSecs)
 	fmt.Println("---")
+	// TOTAL at top of dropdown.
+	fmt.Printf("%sTOTAL%s   %s   %s | ansi=true font=Menlo size=12\n",
+		sbBold, sbReset, upBps(r.UpBps), downBps(r.DownBps))
 
 	protos := []string{}
 	for p := range r.Proto {
@@ -280,37 +297,35 @@ func runSwiftbar() {
 	sort.Strings(protos)
 	for _, p := range protos {
 		pp := r.Proto[p]
-		fmt.Printf("%s   ▲ %s   ▼ %s | font=Menlo size=12\n",
-			strings.ToUpper(p),
-			strings.TrimSpace(humanBps(pp.UpBps)),
-			strings.TrimSpace(humanBps(pp.DownBps)))
+		fmt.Println("---")
+		fmt.Printf("%s%-5s%s   %s   %s | ansi=true font=Menlo size=12\n",
+			sbBold, strings.ToUpper(p), sbReset,
+			upBps(pp.UpBps), downBps(pp.DownBps))
 		n := *topN
 		if n > len(pp.Ports) {
 			n = len(pp.Ports)
 		}
 		for i := 0; i < n; i++ {
 			port := pp.Ports[i]
-			fmt.Printf("--%5d   ▲ %s   ▼ %s | font=Menlo size=12 color=#888\n",
-				port.Port,
-				strings.TrimSpace(humanBps(port.UpBps)),
-				strings.TrimSpace(humanBps(port.DownBps)))
+			fmt.Printf("  %s%5d%s   %s   %s | ansi=true font=Menlo size=12\n",
+				sbDim, port.Port, sbReset,
+				upBps(port.UpBps), downBps(port.DownBps))
 		}
 	}
 
 	fmt.Println("---")
-	fmt.Println("Recent errors | font=Menlo size=12")
+	fmt.Println("ERRORS (recent) | font=Menlo size=12")
 	errs := r.ErrorsRecent
 	start := 0
 	if len(errs) > 8 {
 		start = len(errs) - 8
 	}
 	if len(errs) == 0 {
-		fmt.Println("--(none) | font=Menlo size=12 color=#888")
+		fmt.Println("(none) | font=Menlo size=12 color=#888")
 	}
 	for _, e := range errs[start:] {
 		ts := time.Unix(e.Ts, 0).Format("15:04:05")
-		// SwiftBar separates fields by | — escape pipes in the error
 		safeErr := strings.ReplaceAll(e.Error, "|", "/")
-		fmt.Printf("--%s  %s/%s  %s | font=Menlo size=12 color=#c00\n", ts, e.Proto, e.Dst, safeErr)
+		fmt.Printf("%s  %s/%s  %s | font=Menlo size=11 color=#c00\n", ts, e.Proto, e.Dst, safeErr)
 	}
 }
