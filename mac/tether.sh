@@ -6,11 +6,12 @@ TUN=utun9
 FRAME_PORT=7777
 STATS_PORT=9999
 SOCKS_PORT=1080
+TUN2SOCKS="${TUN2SOCKS:-$HOME/go/bin/tun2socks}"
 
 cleanup() {
     echo ">> teardown"
-    sudo pkill -f hev-socks5-tunnel || true
-    pkill -f tether-shim || true
+    sudo pkill -f "tun2socks .*${TUN}" 2>/dev/null || true
+    pkill -f tether-shim 2>/dev/null || true
     adb shell pkill tether-server 2>/dev/null || true
     adb forward --remove tcp:${FRAME_PORT} 2>/dev/null || true
     adb forward --remove tcp:${STATS_PORT} 2>/dev/null || true
@@ -19,12 +20,15 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+[ -x "${TUN2SOCKS}" ] || { echo "tun2socks not found at ${TUN2SOCKS}"; echo "install with: GOPROXY=https://proxy.golang.org,direct go install github.com/xjasonlyu/tun2socks/v2@latest"; exit 1; }
+
 echo ">> push tether-server to phone"
 adb push "${DIR}/tether-server" /data/local/tmp/tether-server
 adb shell chmod 755 /data/local/tmp/tether-server
 
 echo ">> start tether-server on phone"
-adb shell "cd /data/local/tmp && ./tether-server >tether.log 2>&1 &"
+adb shell pkill tether-server 2>/dev/null || true
+adb shell "nohup /data/local/tmp/tether-server >/data/local/tmp/tether.log 2>&1 &"
 sleep 1
 
 echo ">> adb forward"
@@ -32,17 +36,28 @@ adb forward tcp:${FRAME_PORT} tcp:${FRAME_PORT}
 adb forward tcp:${STATS_PORT} tcp:${STATS_PORT}
 
 echo ">> start mac-shim (SOCKS5 -> frame proto)"
-"${DIR}/tether-shim" -listen 127.0.0.1:${SOCKS_PORT} -phone 127.0.0.1:${FRAME_PORT} &
+"${DIR}/tether-shim" -listen 127.0.0.1:${SOCKS_PORT} -phone 127.0.0.1:${FRAME_PORT} >/tmp/tether-shim.log 2>&1 &
 sleep 0.5
 
-echo ">> start tun2socks"
-sudo hev-socks5-tunnel "${DIR}/hev-config.yaml" &
+# Pick a default-route interface to use as tun2socks's "interface" hint
+# (so its outbound socket to 127.0.0.1:1080 doesn't loop back through itself)
+DEFIF="$(route -n get default | awk '/interface:/ {print $2}')"
+echo ">> default iface: ${DEFIF}"
+
+echo ">> start tun2socks (creates ${TUN}, forwards via SOCKS5)"
+sudo "${TUN2SOCKS}" -device ${TUN} -proxy "socks5://127.0.0.1:${SOCKS_PORT}" -interface "${DEFIF}" -loglevel warning >/tmp/tun2socks.log 2>&1 &
 sleep 1
+
+# tun2socks needs an IP on the tun
+sudo ifconfig ${TUN} 198.18.0.1 198.18.0.2 up
 
 echo ">> route default through ${TUN}"
 sudo route -n add -net 0.0.0.0/1 -interface ${TUN}
 sudo route -n add -net 128.0.0.0/1 -interface ${TUN}
 
-echo ">> ready. stats: curl http://localhost:${STATS_PORT}/summary | jq"
+echo ">> ready"
+echo "   stats:    curl -s http://localhost:${STATS_PORT}/summary | jq"
+echo "   shim log: tail -f /tmp/tether-shim.log"
+echo "   tun log:  tail -f /tmp/tun2socks.log"
 echo "   ctrl-c to stop"
 wait
