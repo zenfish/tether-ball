@@ -111,11 +111,19 @@ type LiveProto struct {
 	Ports   []LivePort `json:"ports"`
 }
 
+type TopFlow struct {
+	Dst       string `json:"dst"`       // "host:port" as given by client
+	Proto     string `json:"proto"`     // tcp / udp / dns / quic
+	BytesUp   int64  `json:"bytes_up"`
+	BytesDown int64  `json:"bytes_down"`
+}
+
 type LiveResp struct {
 	UpBps        int64                `json:"up_bps"`
 	DownBps      int64                `json:"down_bps"`
 	WindowSecs   int                  `json:"window_secs"`
 	Proto        map[string]LiveProto `json:"proto"`
+	TopFlows     []TopFlow            `json:"top_flows"`
 	ErrorsRecent []ErrEntry           `json:"errors_recent"`
 }
 

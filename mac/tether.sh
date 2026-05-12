@@ -79,6 +79,9 @@ sudo route -n add -net 128.0.0.0/1 -interface ${TUN}
 
 echo ">> ready"
 echo ""
+echo "   note: ICMP (ping) is NOT forwarded — SOCKS5 doesn't carry ICMP."
+echo "         use 'mtr -T <host>' or 'curl' to test reachability."
+echo ""
 echo "   live view (TUI):    ${DIR}/tether-top -c"
 echo "   menubar (SwiftBar): ${DIR}/tether-top -s   (or install plugin: ln -s ${DIR}/swiftbar/tether.1s.sh \"\$HOME/Library/Application Support/SwiftBar/Plugins/\")"
 echo ""

@@ -76,7 +76,7 @@ func (s *tcpStream) readPump() {
 				first = false
 			}
 			s.flow.BytesDown += int64(n)
-			s.live.AddBytes("tcp", s.port, 0, int64(n))
+			s.live.AddBytes(protoOf("tcp", s.port), s.port, 0, int64(n))
 			payload := make([]byte, n)
 			copy(payload, buf[:n])
 			s.w.Send(frame.Frame{Type: frame.TCPData, StreamID: s.id, Payload: payload})
@@ -97,7 +97,7 @@ func (s *tcpStream) onData(p []byte) {
 		return
 	}
 	s.flow.BytesUp += int64(len(p))
-	s.live.AddBytes("tcp", s.port, int64(len(p)), 0)
+	s.live.AddBytes(protoOf("tcp", s.port), s.port, int64(len(p)), 0)
 }
 
 func (s *tcpStream) close() {
@@ -167,7 +167,7 @@ func (s *udpStream) readPump() {
 				s.flow.FirstByteMs = time.Now().UnixMilli() - s.flow.StartedMs
 			}
 			s.flow.BytesDown += int64(n)
-			s.live.AddBytes("udp", s.port, 0, int64(n))
+			s.live.AddBytes(protoOf("udp", s.port), s.port, 0, int64(n))
 			payload := make([]byte, n)
 			copy(payload, buf[:n])
 			s.w.Send(frame.Frame{Type: frame.UDPData, StreamID: s.id, Payload: payload})
@@ -199,7 +199,19 @@ func (s *udpStream) onData(p []byte) {
 	}
 	s.lastUse = time.Now()
 	s.flow.BytesUp += int64(len(p))
-	s.live.AddBytes("udp", s.port, int64(len(p)), 0)
+	s.live.AddBytes(protoOf("udp", s.port), s.port, int64(len(p)), 0)
+}
+
+// protoOf returns a "pseudo-protocol" label that calls out well-known services
+// (DNS on port 53, QUIC on port 443/UDP) separately from generic TCP/UDP rows.
+func protoOf(base string, port int) string {
+	if port == 53 {
+		return "dns"
+	}
+	if base == "udp" && port == 443 {
+		return "quic"
+	}
+	return base
 }
 
 func (s *udpStream) close() {

@@ -90,12 +90,41 @@ type ErrEntry struct {
 	Error string `json:"error"`
 }
 
+type TopFlow struct {
+	Dst       string `json:"dst"`
+	Proto     string `json:"proto"`
+	BytesUp   int64  `json:"bytes_up"`
+	BytesDown int64  `json:"bytes_down"`
+}
+
 type LiveResp struct {
 	UpBps        int64                `json:"up_bps"`
 	DownBps      int64                `json:"down_bps"`
 	WindowSecs   int                  `json:"window_secs"`
 	Proto        map[string]LiveProto `json:"proto"`
+	TopFlows     []TopFlow            `json:"top_flows"`
 	ErrorsRecent []ErrEntry           `json:"errors_recent"`
+}
+
+func trunc(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n-1] + "…"
+}
+
+func humanBytes(b int64) string {
+	f := float64(b)
+	units := []string{"B", "K", "M", "G"}
+	i := 0
+	for f >= 1024 && i < len(units)-1 {
+		f /= 1024
+		i++
+	}
+	if i == 0 {
+		return fmt.Sprintf("%.0f %s", f, units[i])
+	}
+	return fmt.Sprintf("%.1f %s", f, units[i])
 }
 
 func fetch() (LiveResp, error) {
@@ -230,6 +259,21 @@ func runCurses() {
 			}
 		}
 
+		// Top flows section (recent flows by bytes).
+		if len(r.TopFlows) > 0 {
+			sb.WriteString("\n" + ansiBold + " TOP FLOWS" + ansiReset + ansiCEOL + "\n")
+			for i, tf := range r.TopFlows {
+				if i >= 5 {
+					break
+				}
+				sb.WriteString(fmt.Sprintf("   %s%-5s%s  %-40s  %s↑%s %-8s  %s↓%s %-8s",
+					ansiDim, tf.Proto, ansiReset,
+					trunc(tf.Dst, 40),
+					ansiBriRed, ansiReset, humanBytes(tf.BytesUp),
+					ansiBriBlu, ansiReset, humanBytes(tf.BytesDown)) + ansiCEOL + "\n")
+			}
+		}
+
 		// Pin ERRORS + ctrl-c to bottom of terminal.
 		// Layout from bottom up:
 		//   row rows     : "ctrl-c to exit"
@@ -351,6 +395,20 @@ func runSwiftbar() {
 			fmt.Printf("  %d | color=%s font=Menlo size=11\n", port.Port, colorDim)
 			fmt.Println(upLine(port.UpBps, "Menlo", 11, indentPort))
 			fmt.Println(downLine(port.DownBps, "Menlo", 11, indentPort))
+		}
+	}
+
+	if len(r.TopFlows) > 0 {
+		fmt.Println("---")
+		fmt.Println("TOP FLOWS | font=Menlo size=12")
+		for i, tf := range r.TopFlows {
+			if i >= 8 {
+				break
+			}
+			fmt.Printf("%-5s %-32s  ↑ %-8s  ↓ %-8s | color=%s font=Menlo size=11\n",
+				tf.Proto, trunc(tf.Dst, 32),
+				humanBytes(tf.BytesUp), humanBytes(tf.BytesDown),
+				colorDim)
 		}
 	}
 
