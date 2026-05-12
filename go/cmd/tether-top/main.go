@@ -130,21 +130,21 @@ func humanBps(b int64) string {
 }
 
 const (
-	ansiClear     = "\x1b[2J"
-	ansiHome      = "\x1b[H"
-	ansiCEOL      = "\x1b[K"   // clear to end of LINE
-	ansiCEOS      = "\x1b[J"   // clear from cursor to end of SCREEN
-	ansiBold      = "\x1b[1m"
-	ansiDim       = "\x1b[2m"
-	ansiRed       = "\x1b[31m"
-	ansiGrn       = "\x1b[32m"
-	ansiYel       = "\x1b[33m"
-	ansiCyan      = "\x1b[36m"
-	ansiReset     = "\x1b[0m"
-	ansiHide      = "\x1b[?25l"
-	ansiShow      = "\x1b[?25h"
-	ansiAltOn     = "\x1b[?1049h"
-	ansiAltOff    = "\x1b[?1049l"
+	ansiClear  = "\x1b[2J"
+	ansiHome   = "\x1b[H"
+	ansiCEOL   = "\x1b[K" // clear to end of LINE
+	ansiCEOS   = "\x1b[J" // clear from cursor to end of SCREEN
+	ansiBold   = "\x1b[1m"
+	ansiDim    = "\x1b[2m"
+	ansiRed    = "\x1b[31m"
+	ansiCyan   = "\x1b[36m"
+	ansiBriRed = "\x1b[91m" // bright red — for "up"
+	ansiBriBlu = "\x1b[94m" // bright blue — for "down"
+	ansiReset  = "\x1b[0m"
+	ansiHide   = "\x1b[?25l"
+	ansiShow   = "\x1b[?25h"
+	ansiAltOn  = "\x1b[?1049h"
+	ansiAltOff = "\x1b[?1049l"
 )
 
 type winsize struct {
@@ -198,12 +198,12 @@ func runCurses() {
 		sb.WriteString(ansiBold + fmt.Sprintf("tether-top  window=%ds  endpoint=%s", r.WindowSecs, *endpoint) + ansiReset + ansiCEOL + "\n")
 		// header row aligns with data rows below: 14 col label + bps + bar
 		sb.WriteString(fmt.Sprintf("              %sup%s          %sdown%s",
-			ansiYel, ansiReset, ansiGrn, ansiReset) + ansiCEOL + "\n")
+			ansiBriRed, ansiReset, ansiBriBlu, ansiReset) + ansiCEOL + "\n")
 		sb.WriteString(strings.Repeat("─", 70) + ansiCEOL + "\n")
 		sb.WriteString(fmt.Sprintf(" %sTOTAL%s        %s%-9s %s%s   %s%-9s %s%s",
 			ansiBold, ansiReset,
-			ansiYel, humanBps(r.UpBps), bar(r.UpBps), ansiReset,
-			ansiGrn, humanBps(r.DownBps), bar(r.DownBps), ansiReset) + ansiCEOL + "\n")
+			ansiBriRed, humanBps(r.UpBps), bar(r.UpBps), ansiReset,
+			ansiBriBlu, humanBps(r.DownBps), bar(r.DownBps), ansiReset) + ansiCEOL + "\n")
 
 		protos := []string{}
 		for p := range r.Proto {
@@ -215,8 +215,8 @@ func runCurses() {
 			sb.WriteString("\n")
 			sb.WriteString(fmt.Sprintf(" %s%-5s%s        %s%-9s %s%s   %s%-9s %s%s",
 				ansiBold, strings.ToUpper(p), ansiReset,
-				ansiYel, humanBps(pp.UpBps), bar(pp.UpBps), ansiReset,
-				ansiGrn, humanBps(pp.DownBps), bar(pp.DownBps), ansiReset) + ansiCEOL + "\n")
+				ansiBriRed, humanBps(pp.UpBps), bar(pp.UpBps), ansiReset,
+				ansiBriBlu, humanBps(pp.DownBps), bar(pp.DownBps), ansiReset) + ansiCEOL + "\n")
 			n := *topN
 			if n > len(pp.Ports) {
 				n = len(pp.Ports)
@@ -225,8 +225,8 @@ func runCurses() {
 				port := pp.Ports[i]
 				sb.WriteString(fmt.Sprintf("   %s%5d%s      %s%-9s %s%s   %s%-9s %s%s",
 					ansiDim, port.Port, ansiReset,
-					ansiYel, humanBps(port.UpBps), bar(port.UpBps), ansiReset,
-					ansiGrn, humanBps(port.DownBps), bar(port.DownBps), ansiReset) + ansiCEOL + "\n")
+					ansiBriRed, humanBps(port.UpBps), bar(port.UpBps), ansiReset,
+					ansiBriBlu, humanBps(port.DownBps), bar(port.DownBps), ansiReset) + ansiCEOL + "\n")
 			}
 		}
 
@@ -281,22 +281,34 @@ func runCurses() {
 	}
 }
 
-// Plain SwiftBar (no ANSI). Each row splits into one orange "▲ up" line and
-// one green "▼ down" line, so per-line color attribute can show direction.
+// Plain SwiftBar (no ANSI). Each row splits into one red "▲ up" line and
+// one blue "▼ down" line — bright link-style colors so the bars stand out.
 const (
-	colorUp   = "#cc6600" // orange
-	colorDown = "#3a9d3a" // green
+	colorUp   = "#ff3030" // bright red
+	colorDown = "#007aff" // macOS link blue
 	colorDim  = "#888888"
 	colorErr  = "#c00000"
 )
 
-func upLine(label string, b int64, font string, size int, indent string) string {
-	return fmt.Sprintf("%s%s▲ %-9s %s | color=%s font=%s size=%d",
-		indent, label, strings.TrimSpace(humanBps(b)), bar(b), colorUp, font, size)
+// barColumn = column where the VU bar starts in the dropdown rows.
+// Format per row is: <indent><arrow><space><value padded to bpsWidth><space><bar>
+// Pick widest indent (4 for ports) + 2 (arrow+space) + bpsWidth + 1 (space).
+const (
+	bpsWidth = 9 // "999.9 K/s"
+	indentPort  = "    "
+	indentProto = "  "
+	indentTotal = "  "
+)
+
+func upLine(b int64, font string, size int, indent string) string {
+	left := fmt.Sprintf("%s▲ %-*s", indent, bpsWidth, strings.TrimSpace(humanBps(b)))
+	return fmt.Sprintf("%-16s %s | color=%s font=%s size=%d",
+		left, bar(b), colorUp, font, size)
 }
 func downLine(b int64, font string, size int, indent string) string {
-	return fmt.Sprintf("%s▼ %-9s %s | color=%s font=%s size=%d",
-		indent, strings.TrimSpace(humanBps(b)), bar(b), colorDown, font, size)
+	left := fmt.Sprintf("%s▼ %-*s", indent, bpsWidth, strings.TrimSpace(humanBps(b)))
+	return fmt.Sprintf("%-16s %s | color=%s font=%s size=%d",
+		left, bar(b), colorDown, font, size)
 }
 
 func runSwiftbar() {
@@ -317,8 +329,8 @@ func runSwiftbar() {
 	fmt.Println("---")
 	fmt.Printf("window: %ds | color=%s font=Menlo size=11\n", r.WindowSecs, colorDim)
 	fmt.Printf("TOTAL\n")
-	fmt.Println(upLine("", r.UpBps, "Menlo", 13, "  "))
-	fmt.Println(downLine(r.DownBps, "Menlo", 13, "  "))
+	fmt.Println(upLine(r.UpBps, "Menlo", 13, indentTotal))
+	fmt.Println(downLine(r.DownBps, "Menlo", 13, indentTotal))
 
 	protos := []string{}
 	for p := range r.Proto {
@@ -328,8 +340,8 @@ func runSwiftbar() {
 	for _, p := range protos {
 		pp := r.Proto[p]
 		fmt.Printf("%s\n", strings.ToUpper(p))
-		fmt.Println(upLine("", pp.UpBps, "Menlo", 13, "  "))
-		fmt.Println(downLine(pp.DownBps, "Menlo", 13, "  "))
+		fmt.Println(upLine(pp.UpBps, "Menlo", 13, indentProto))
+		fmt.Println(downLine(pp.DownBps, "Menlo", 13, indentProto))
 		n := *topN
 		if n > len(pp.Ports) {
 			n = len(pp.Ports)
@@ -337,8 +349,8 @@ func runSwiftbar() {
 		for i := 0; i < n; i++ {
 			port := pp.Ports[i]
 			fmt.Printf("  %d | color=%s font=Menlo size=11\n", port.Port, colorDim)
-			fmt.Println(upLine("", port.UpBps, "Menlo", 11, "    "))
-			fmt.Println(downLine(port.DownBps, "Menlo", 11, "    "))
+			fmt.Println(upLine(port.UpBps, "Menlo", 11, indentPort))
+			fmt.Println(downLine(port.DownBps, "Menlo", 11, indentPort))
 		}
 	}
 
