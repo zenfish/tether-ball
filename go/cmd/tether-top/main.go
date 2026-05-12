@@ -265,6 +265,13 @@ func runCurses() {
 			ansiBold, ansiReset,
 			ansiBriRed, humanBps(r.UpBps), bar(r.UpBps), ansiReset,
 			ansiBriBlu, humanBps(r.DownBps), bar(r.DownBps), ansiReset) + ansiCEOL + "\n")
+		// 60s sparklines under TOTAL
+		if len(r.SparkUp) > 0 || len(r.SparkDown) > 0 {
+			sb.WriteString(fmt.Sprintf("              %s%-9s%s %s%s%s",
+				ansiDim, "60s ▲", ansiReset, ansiBriRed, sparkline(r.SparkUp), ansiReset) + ansiCEOL + "\n")
+			sb.WriteString(fmt.Sprintf("              %s%-9s%s %s%s%s",
+				ansiDim, "60s ▼", ansiReset, ansiBriBlu, sparkline(r.SparkDown), ansiReset) + ansiCEOL + "\n")
+		}
 
 		protos := []string{}
 		for p := range r.Proto {
@@ -404,6 +411,10 @@ func runSwiftbar() {
 
 	fmt.Println("---")
 	fmt.Printf("window: %ds | color=%s font=Menlo size=11\n", r.WindowSecs, colorDim)
+	if len(r.SparkUp) > 0 {
+		fmt.Printf("60s ▲ %s | color=%s font=Menlo size=11\n", sparkline(r.SparkUp), colorUp)
+		fmt.Printf("60s ▼ %s | color=%s font=Menlo size=11\n", sparkline(r.SparkDown), colorDown)
+	}
 	fmt.Printf("TOTAL\n")
 	fmt.Println(upLine(r.UpBps, "Menlo", 13, indentTotal))
 	fmt.Println(downLine(r.DownBps, "Menlo", 13, indentTotal))
