@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -uo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 TUN=utun9
@@ -9,7 +9,6 @@ SOCKS_PORT=1080
 TUN2SOCKS="${TUN2SOCKS:-$HOME/go/bin/tun2socks}"
 
 # Networks routed via the existing default interface (NOT through phone):
-# loopback, RFC1918 private, link-local, multicast, broadcast, CGNAT.
 EXEMPT_NETS=(
     127.0.0.0/8
     10.0.0.0/8
@@ -20,8 +19,14 @@ EXEMPT_NETS=(
     224.0.0.0/4
 )
 
+SHIM_PID=""
+TUN_PID=""
+
 cleanup() {
+    echo ""
     echo ">> teardown"
+    [ -n "${SHIM_PID}" ] && kill "${SHIM_PID}" 2>/dev/null || true
+    [ -n "${TUN_PID}"  ] && sudo kill "${TUN_PID}"  2>/dev/null || true
     sudo pkill -f "tun2socks .*${TUN}" 2>/dev/null || true
     pkill -f tether-shim 2>/dev/null || true
     adb shell pkill tether-server 2>/dev/null || true
@@ -35,35 +40,47 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-[ -x "${TUN2SOCKS}" ] || { echo "tun2socks not found at ${TUN2SOCKS}"; echo "install with: GOPROXY=https://proxy.golang.org,direct go install github.com/xjasonlyu/tun2socks/v2@latest"; exit 1; }
+[ -x "${TUN2SOCKS}" ] || { echo "tun2socks not found at ${TUN2SOCKS}"; exit 1; }
 
-echo ">> push tether-server to phone"
-adb push "${DIR}/tether-server" /data/local/tmp/tether-server
-adb shell chmod 755 /data/local/tmp/tether-server
+ensure_phone_running() {
+    # Push server if missing, start if not running. Idempotent.
+    if ! adb shell "test -x /data/local/tmp/tether-server" 2>/dev/null; then
+        echo ">> push tether-server to phone"
+        adb push "${DIR}/tether-server" /data/local/tmp/tether-server
+        adb shell chmod 755 /data/local/tmp/tether-server
+    fi
+    if ! adb shell pgrep tether-server >/dev/null 2>&1; then
+        echo ">> start tether-server on phone"
+        adb shell "nohup /data/local/tmp/tether-server >/data/local/tmp/tether.log 2>&1 &"
+        sleep 1
+    else
+        echo ">> tether-server already running on phone"
+    fi
+}
 
-echo ">> start tether-server on phone"
-adb shell pkill tether-server 2>/dev/null || true
-adb shell "nohup /data/local/tmp/tether-server >/data/local/tmp/tether.log 2>&1 &"
-sleep 1
+setup_forwards() {
+    adb forward tcp:${FRAME_PORT} tcp:${FRAME_PORT} >/dev/null
+    adb forward tcp:${STATS_PORT} tcp:${STATS_PORT} >/dev/null
+}
 
-echo ">> adb forward"
-adb forward tcp:${FRAME_PORT} tcp:${FRAME_PORT}
-adb forward tcp:${STATS_PORT} tcp:${STATS_PORT}
-
-echo ">> start mac-shim (SOCKS5 -> frame proto)"
-"${DIR}/tether-shim" -listen 127.0.0.1:${SOCKS_PORT} -phone 127.0.0.1:${FRAME_PORT} >/tmp/tether-shim.log 2>&1 &
-sleep 0.5
-
-# Pick a default-route interface to use as tun2socks's "interface" hint
-# (so its outbound socket to 127.0.0.1:1080 doesn't loop back through itself)
 DEFIF="$(route -n get default | awk '/interface:/ {print $2}')"
 echo ">> default iface: ${DEFIF}"
 
+# --- one-time tun setup (survives phone reconnects) ---
+echo ">> waiting for phone (adb)"
+adb wait-for-device
+ensure_phone_running
+setup_forwards
+
+echo ">> start mac-shim (initial)"
+"${DIR}/tether-shim" -listen 127.0.0.1:${SOCKS_PORT} -phone 127.0.0.1:${FRAME_PORT} >/tmp/tether-shim.log 2>&1 &
+SHIM_PID=$!
+sleep 0.5
+
 echo ">> start tun2socks (creates ${TUN}, forwards via SOCKS5)"
 sudo "${TUN2SOCKS}" -device ${TUN} -proxy "socks5://127.0.0.1:${SOCKS_PORT}" -interface "${DEFIF}" -loglevel warn >/tmp/tun2socks.log 2>&1 &
+TUN_PID=$!
 sleep 1
-
-# tun2socks needs an IP on the tun
 sudo ifconfig ${TUN} 198.18.0.1 198.18.0.2 up
 
 echo ">> exempt private networks (keep on ${DEFIF})"
@@ -83,7 +100,7 @@ echo "   note: ICMP (ping) is NOT forwarded — SOCKS5 doesn't carry ICMP."
 echo "         use 'mtr -T <host>' or 'curl' to test reachability."
 echo ""
 echo "   live view (TUI):    ${DIR}/tether-top -c"
-echo "   menubar (SwiftBar): ${DIR}/tether-top -s   (or install plugin: ln -s ${DIR}/swiftbar/tether.1s.sh \"\$HOME/Library/Application Support/SwiftBar/Plugins/\")"
+echo "   menubar (SwiftBar): symlink ${DIR}/swiftbar/tether.1s.sh into the SwiftBar plugin dir"
 echo ""
 echo "   REST endpoints (JSON):"
 echo "     curl -s http://localhost:${STATS_PORT}/live    | jq"
@@ -91,5 +108,23 @@ echo "     curl -s http://localhost:${STATS_PORT}/summary | jq"
 echo "     curl -s http://localhost:${STATS_PORT}/stats   | jq"
 echo ""
 echo "   logs: /tmp/tether-shim.log  /tmp/tun2socks.log"
-echo "   ctrl-c to stop"
-wait
+echo "   phone disconnect → auto-restart on re-attach."
+echo "   ctrl-c to stop."
+
+# --- supervisor loop: restart mac-shim when carrier dies (phone unplug/replug) ---
+while true; do
+    if ! kill -0 "${SHIM_PID}" 2>/dev/null; then
+        echo ""
+        echo ">> mac-shim exited; waiting for phone to re-attach..."
+        adb forward --remove tcp:${FRAME_PORT} 2>/dev/null || true
+        adb forward --remove tcp:${STATS_PORT} 2>/dev/null || true
+        adb wait-for-device
+        ensure_phone_running
+        setup_forwards
+        echo ">> restart mac-shim"
+        "${DIR}/tether-shim" -listen 127.0.0.1:${SOCKS_PORT} -phone 127.0.0.1:${FRAME_PORT} >>/tmp/tether-shim.log 2>&1 &
+        SHIM_PID=$!
+        echo ">> back online"
+    fi
+    sleep 2
+done

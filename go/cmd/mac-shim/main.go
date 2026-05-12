@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
 	"strconv"
 	"time"
 
@@ -34,6 +35,14 @@ func main() {
 		log.Fatalf("listen: %v", err)
 	}
 	log.Printf("SOCKS5 listening on %s", *listenAddr)
+
+	// Watchdog: exit non-zero when carrier dies so a supervisor can restart us.
+	go func() {
+		<-c.Done()
+		log.Printf("carrier disconnected, exiting for supervisor restart")
+		ln.Close()
+		os.Exit(2)
+	}()
 
 	for {
 		client, err := ln.Accept()

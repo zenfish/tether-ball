@@ -19,17 +19,23 @@ func (s *StreamSink) close() {
 }
 
 type Carrier struct {
-	rw      io.ReadWriteCloser
-	writeMu sync.Mutex
-	streams sync.Map // streamID -> *StreamSink
-	nextID  uint32
+	rw       io.ReadWriteCloser
+	writeMu  sync.Mutex
+	streams  sync.Map // streamID -> *StreamSink
+	nextID   uint32
+	done     chan struct{}
+	doneOnce sync.Once
 }
 
 func New(rw io.ReadWriteCloser) *Carrier {
-	c := &Carrier{rw: rw}
+	c := &Carrier{rw: rw, done: make(chan struct{})}
 	go c.readLoop()
 	return c
 }
+
+// Done returns a channel closed when the carrier connection is torn down
+// (either remote disconnect, read error, or explicit Close).
+func (c *Carrier) Done() <-chan struct{} { return c.done }
 
 func (c *Carrier) NextStreamID() uint32 {
 	return atomic.AddUint32(&c.nextID, 1)
@@ -62,6 +68,7 @@ func (c *Carrier) Close() {
 		return true
 	})
 	c.rw.Close()
+	c.doneOnce.Do(func() { close(c.done) })
 }
 
 func (c *Carrier) readLoop() {

@@ -8,8 +8,9 @@ import (
 )
 
 const (
-	liveWindow = 5 // seconds of bps averaging
-	maxErrors  = 50
+	liveWindow  = 5  // seconds of bps averaging (current rate)
+	sparkLength = 60 // seconds of sparkline history
+	maxErrors   = 50
 )
 
 type bucketKey struct {
@@ -22,12 +23,19 @@ type counter struct {
 	down int64
 }
 
+type totalSnap struct {
+	up, down int64
+}
+
 type Live struct {
-	mu      sync.Mutex
-	cumul   map[bucketKey]*counter
-	history []map[bucketKey]counter // index 0 = oldest, len <= liveWindow+1
-	errors  []ErrEntry
-	errIdx  int
+	mu        sync.Mutex
+	cumul     map[bucketKey]*counter
+	cumulUp   atomic.Int64
+	cumulDown atomic.Int64
+	history   []map[bucketKey]counter // per-(proto,port) ring
+	totals    []totalSnap             // overall ring for sparkline (len <= sparkLength+1)
+	errors    []ErrEntry
+	errIdx    int
 }
 
 type ErrEntry struct {
@@ -61,6 +69,8 @@ func (l *Live) AddBytes(proto string, port int, up, down int64) {
 	l.mu.Unlock()
 	atomic.AddInt64(&c.up, up)
 	atomic.AddInt64(&c.down, down)
+	l.cumulUp.Add(up)
+	l.cumulDown.Add(down)
 }
 
 func (l *Live) AddError(proto, dst, errStr string) {
@@ -93,8 +103,15 @@ func (l *Live) snapshotTick() {
 		}
 	}
 	l.history = append(l.history, snap)
-	if len(l.history) > liveWindow+1 {
+	if len(l.history) > sparkLength+1 {
 		l.history = l.history[1:]
+	}
+	l.totals = append(l.totals, totalSnap{
+		up:   l.cumulUp.Load(),
+		down: l.cumulDown.Load(),
+	})
+	if len(l.totals) > sparkLength+1 {
+		l.totals = l.totals[1:]
 	}
 	l.mu.Unlock()
 }
@@ -123,16 +140,18 @@ type LiveResp struct {
 	DownBps      int64                `json:"down_bps"`
 	WindowSecs   int                  `json:"window_secs"`
 	Proto        map[string]LiveProto `json:"proto"`
+	SparkUp      []int64              `json:"spark_up"`   // per-second up bps, len <= sparkLength
+	SparkDown    []int64              `json:"spark_down"` // per-second down bps
 	TopFlows     []TopFlow            `json:"top_flows"`
 	ErrorsRecent []ErrEntry           `json:"errors_recent"`
 }
 
-// Snapshot computes per-(proto,port) bps over the most recent window
-// (oldest snapshot in history vs newest). Falls back to lower window if
-// we haven't accumulated liveWindow samples yet.
+// Snapshot computes per-(proto,port) bps over the most recent liveWindow
+// seconds, plus a per-second sparkline of total bps over sparkLength seconds.
 func (l *Live) Snapshot() LiveResp {
 	l.mu.Lock()
-	hist := l.history
+	hist := append([]map[bucketKey]counter(nil), l.history...)
+	totals := append([]totalSnap(nil), l.totals...)
 	errsCopy := make([]ErrEntry, 0, len(l.errors))
 	if l.errIdx == 0 || len(l.errors) < maxErrors {
 		errsCopy = append(errsCopy, l.errors...)
@@ -146,32 +165,26 @@ func (l *Live) Snapshot() LiveResp {
 	if len(hist) < 2 {
 		return resp
 	}
-	old := hist[0]
-	newest := hist[len(hist)-1]
-	dt := int64(len(hist) - 1)
-	if dt <= 0 {
-		return resp
-	}
-	resp.WindowSecs = int(dt)
 
-	type aggKey struct {
-		Proto string
-		Port  int
+	// Per-proto bps over last liveWindow seconds.
+	win := liveWindow
+	if win > len(hist)-1 {
+		win = len(hist) - 1
 	}
+	dt := int64(win)
+	old := hist[len(hist)-1-win]
+	newest := hist[len(hist)-1]
+	resp.WindowSecs = win
+
+	type aggKey struct{ Proto string; Port int }
 	deltas := map[aggKey]counter{}
 	for k, n := range newest {
 		o := old[bucketKey{Proto: k.Proto, Port: k.Port}]
 		du := n.up - o.up
 		dd := n.down - o.down
-		if du < 0 {
-			du = 0
-		}
-		if dd < 0 {
-			dd = 0
-		}
-		if du == 0 && dd == 0 {
-			continue
-		}
+		if du < 0 { du = 0 }
+		if dd < 0 { dd = 0 }
+		if du == 0 && dd == 0 { continue }
 		deltas[aggKey{Proto: k.Proto, Port: k.Port}] = counter{up: du / dt, down: dd / dt}
 	}
 
@@ -190,6 +203,14 @@ func (l *Live) Snapshot() LiveResp {
 		resp.Proto[proto] = lp
 		resp.UpBps += lp.UpBps
 		resp.DownBps += lp.DownBps
+	}
+
+	// Sparkline: per-second delta of totals across sparkLength window.
+	if len(totals) >= 2 {
+		for i := 1; i < len(totals); i++ {
+			resp.SparkUp = append(resp.SparkUp, totals[i].up-totals[i-1].up)
+			resp.SparkDown = append(resp.SparkDown, totals[i].down-totals[i-1].down)
+		}
 	}
 	return resp
 }

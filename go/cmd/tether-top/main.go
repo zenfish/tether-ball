@@ -102,8 +102,40 @@ type LiveResp struct {
 	DownBps      int64                `json:"down_bps"`
 	WindowSecs   int                  `json:"window_secs"`
 	Proto        map[string]LiveProto `json:"proto"`
+	SparkUp      []int64              `json:"spark_up"`
+	SparkDown    []int64              `json:"spark_down"`
 	TopFlows     []TopFlow            `json:"top_flows"`
 	ErrorsRecent []ErrEntry           `json:"errors_recent"`
+}
+
+// sparkline renders per-second bps values as a string of block characters.
+// Auto-scales: max of window maps to █, zero to space.
+func sparkline(vals []int64) string {
+	if len(vals) == 0 {
+		return ""
+	}
+	chars := []rune{' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
+	var max int64
+	for _, v := range vals {
+		if v > max {
+			max = v
+		}
+	}
+	if max == 0 {
+		return strings.Repeat(" ", len(vals))
+	}
+	var sb strings.Builder
+	for _, v := range vals {
+		idx := int(float64(v) / float64(max) * 8.0)
+		if idx < 0 {
+			idx = 0
+		}
+		if idx > 8 {
+			idx = 8
+		}
+		sb.WriteRune(chars[idx])
+	}
+	return sb.String()
 }
 
 func trunc(s string, n int) string {
