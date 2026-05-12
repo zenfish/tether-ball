@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -15,6 +16,28 @@ import (
 	"time"
 	"unsafe"
 )
+
+// bar renders a 10-cell VU bar on a log10-decade scale:
+//   0      → 0 cells
+//   1 B    → 1 cell
+//   1 K    → 4 cells
+//   1 M    → 7 cells
+//   1 G    → 10 cells
+func bar(bps int64) string {
+	const filled = "▮"
+	const empty = "▯"
+	cells := 0
+	if bps > 0 {
+		cells = int(math.Floor(math.Log10(float64(bps)))) + 1
+		if cells < 0 {
+			cells = 0
+		}
+		if cells > 10 {
+			cells = 10
+		}
+	}
+	return strings.Repeat(filled, cells) + strings.Repeat(empty, 10-cells)
+}
 
 var (
 	curses    = flag.Bool("c", false, "curses TUI mode")
@@ -173,12 +196,14 @@ func runCurses() {
 
 		// Top section: title, header, totals, per-proto breakdown.
 		sb.WriteString(ansiBold + fmt.Sprintf("tether-top  window=%ds  endpoint=%s", r.WindowSecs, *endpoint) + ansiReset + ansiCEOL + "\n")
-		sb.WriteString(fmt.Sprintf("              %s%-12s%s  %s%-12s%s", ansiYel, "up", ansiReset, ansiGrn, "down", ansiReset) + ansiCEOL + "\n")
-		sb.WriteString(strings.Repeat("─", 50) + ansiCEOL + "\n")
-		sb.WriteString(fmt.Sprintf(" %sTOTAL%s        %s%-12s%s  %s%-12s%s",
+		// header row aligns with data rows below: 14 col label + bps + bar
+		sb.WriteString(fmt.Sprintf("              %sup%s          %sdown%s",
+			ansiYel, ansiReset, ansiGrn, ansiReset) + ansiCEOL + "\n")
+		sb.WriteString(strings.Repeat("─", 70) + ansiCEOL + "\n")
+		sb.WriteString(fmt.Sprintf(" %sTOTAL%s        %s%-9s %s%s   %s%-9s %s%s",
 			ansiBold, ansiReset,
-			ansiYel, humanBps(r.UpBps), ansiReset,
-			ansiGrn, humanBps(r.DownBps), ansiReset) + ansiCEOL + "\n")
+			ansiYel, humanBps(r.UpBps), bar(r.UpBps), ansiReset,
+			ansiGrn, humanBps(r.DownBps), bar(r.DownBps), ansiReset) + ansiCEOL + "\n")
 
 		protos := []string{}
 		for p := range r.Proto {
@@ -188,20 +213,20 @@ func runCurses() {
 		for _, p := range protos {
 			pp := r.Proto[p]
 			sb.WriteString("\n")
-			sb.WriteString(fmt.Sprintf(" %s%-5s%s        %s%-12s%s  %s%-12s%s",
+			sb.WriteString(fmt.Sprintf(" %s%-5s%s        %s%-9s %s%s   %s%-9s %s%s",
 				ansiBold, strings.ToUpper(p), ansiReset,
-				ansiYel, humanBps(pp.UpBps), ansiReset,
-				ansiGrn, humanBps(pp.DownBps), ansiReset) + ansiCEOL + "\n")
+				ansiYel, humanBps(pp.UpBps), bar(pp.UpBps), ansiReset,
+				ansiGrn, humanBps(pp.DownBps), bar(pp.DownBps), ansiReset) + ansiCEOL + "\n")
 			n := *topN
 			if n > len(pp.Ports) {
 				n = len(pp.Ports)
 			}
 			for i := 0; i < n; i++ {
 				port := pp.Ports[i]
-				sb.WriteString(fmt.Sprintf("   %s%5d%s      %s%-12s%s  %s%-12s%s",
+				sb.WriteString(fmt.Sprintf("   %s%5d%s      %s%-9s %s%s   %s%-9s %s%s",
 					ansiDim, port.Port, ansiReset,
-					ansiYel, humanBps(port.UpBps), ansiReset,
-					ansiGrn, humanBps(port.DownBps), ansiReset) + ansiCEOL + "\n")
+					ansiYel, humanBps(port.UpBps), bar(port.UpBps), ansiReset,
+					ansiGrn, humanBps(port.DownBps), bar(port.DownBps), ansiReset) + ansiCEOL + "\n")
 			}
 		}
 
@@ -266,12 +291,12 @@ const (
 )
 
 func upLine(label string, b int64, font string, size int, indent string) string {
-	return fmt.Sprintf("%s%s ▲ %s | color=%s font=%s size=%d",
-		indent, label, strings.TrimSpace(humanBps(b)), colorUp, font, size)
+	return fmt.Sprintf("%s%s▲ %-9s %s | color=%s font=%s size=%d",
+		indent, label, strings.TrimSpace(humanBps(b)), bar(b), colorUp, font, size)
 }
 func downLine(b int64, font string, size int, indent string) string {
-	return fmt.Sprintf("%s%s ▼ %s | color=%s font=%s size=%d",
-		indent, strings.Repeat(" ", 0), strings.TrimSpace(humanBps(b)), colorDown, font, size)
+	return fmt.Sprintf("%s▼ %-9s %s | color=%s font=%s size=%d",
+		indent, strings.TrimSpace(humanBps(b)), bar(b), colorDown, font, size)
 }
 
 func runSwiftbar() {
@@ -283,11 +308,11 @@ func runSwiftbar() {
 		return
 	}
 
-	// Menubar label: 2 stacked lines, colored. (No ansi=true.)
-	fmt.Printf("▲ %s | color=%s font=Menlo size=11\n",
-		strings.TrimSpace(humanBps(r.UpBps)), colorUp)
-	fmt.Printf("▼ %s | color=%s font=Menlo size=11\n",
-		strings.TrimSpace(humanBps(r.DownBps)), colorDown)
+	// Menubar label: 2 stacked lines, colored, with VU bars.
+	fmt.Printf("▲ %-8s %s | color=%s font=Menlo size=10\n",
+		strings.TrimSpace(humanBps(r.UpBps)), bar(r.UpBps), colorUp)
+	fmt.Printf("▼ %-8s %s | color=%s font=Menlo size=10\n",
+		strings.TrimSpace(humanBps(r.DownBps)), bar(r.DownBps), colorDown)
 
 	fmt.Println("---")
 	fmt.Printf("window: %ds | color=%s font=Menlo size=11\n", r.WindowSecs, colorDim)
