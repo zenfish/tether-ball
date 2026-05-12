@@ -1,5 +1,13 @@
 # USB Tether Diagnostic — Design
 
+> **Status (2026-05-12):** Built and validated. The implementation followed
+> this spec EXCEPT the phone-side: AGP transitive deps wouldn't download over
+> the slow tether we were trying to debug (which is exactly the bug). Pivoted
+> to a Go binary deployed via `adb push` instead of a Kotlin Android app.
+> The Mac-shim + frame protocol designs were unchanged. See commit `6cde3fb`
+> for the pivot. Sections below tagged **[Kotlin]** describe the original
+> plan; **[Go]** sections describe what shipped.
+
 ## Problem
 
 Mac tethered to Android phone via USB (RNDIS/NCM). Phone's own bandwidth/latency is fine; routed traffic via tether is extremely slow. Cause unknown. Want a replacement tether path that (a) bypasses the slow kernel stack, (b) exposes per-flow stats so the bottleneck becomes visible.
@@ -8,9 +16,13 @@ Mac tethered to Android phone via USB (RNDIS/NCM). Phone's own bandwidth/latency
 
 Skip kernel-level tether. Three components:
 
-1. **Mac-side**: `hev-socks5-tunnel` (off-the-shelf userspace tun2socks) creates a utun, takes the default route, talks SOCKS5 to a local **mac-shim**.
-2. **mac-shim** (Go binary): SOCKS5 server frontend on `127.0.0.1:1080`. Translates SOCKS5 (TCP CONNECT, UDP ASSOCIATE) into a custom **frame protocol** carried over a single `adb forward`-ed TCP connection.
-3. **Phone-side** (Kotlin Android app): frame protocol server on `0.0.0.0:7777`. Demultiplexes streams, opens native phone sockets per stream. This is where stats are collected.
+1. **Mac-side userspace tun2socks**: creates a utun, takes the default route, talks SOCKS5 to a local **mac-shim**.
+   - **[Go, shipped]**: `xjasonlyu/tun2socks` (`go install github.com/xjasonlyu/tun2socks/v2@latest`).
+   - [Kotlin, planned]: `hev-socks5-tunnel` (not in Homebrew; dropped).
+2. **mac-shim** (Go binary): SOCKS5 server frontend on `127.0.0.1:1080`. Translates SOCKS5 (TCP CONNECT, UDP ASSOCIATE) into a custom **frame protocol** carried over a single `adb forward`-ed TCP connection. **[unchanged]**
+3. **Phone-side frame server**: frame protocol server on `0.0.0.0:7777`. Demultiplexes streams, opens native phone sockets per stream. This is where stats are collected.
+   - **[Go, shipped]**: single static binary cross-compiled `GOOS=linux GOARCH=arm64`, pushed to `/data/local/tmp/tether-server` via `adb push`, run via `adb shell`. No root, no Termux, no Android app, no UI.
+   - [Kotlin, planned]: foreground-service Android app with Activity-based start/stop UI. Dropped because AGP transitive deps couldn't download.
 
 ```
 [Mac apps]
@@ -55,34 +67,42 @@ Diagnostic value comes from instrumenting the phone-side frame server: every str
 
 ## Components
 
-### Mac side
+### Mac side **[Go, shipped]**
 
-- `hev-socks5-tunnel` (Homebrew). Off-the-shelf.
-- 10-line YAML config pointing at `127.0.0.1:1080`.
-- **mac-shim** (Go binary, ~250 LOC):
-  - Uses `github.com/things-go/go-socks5` library for SOCKS5 frontend.
-  - Custom `Resolver`/`Dial` implementations: every CONNECT/UDP_ASSOCIATE allocates a new stream_id and sends `open-tcp`/`open-udp` frame to phone over single persistent TCP carrier conn.
+- `xjasonlyu/tun2socks` (Go binary). Installed via `go install`.
+- **mac-shim** (Go binary, `go/cmd/mac-shim`):
+  - Implements SOCKS5 protocol directly (no external SOCKS5 library — go-socks5 didn't expose enough hooks for UDP).
+  - Each CONNECT/UDP_ASSOCIATE allocates a new stream_id and sends `open-tcp`/`open-udp` over single persistent TCP carrier conn (`go/carrier`).
   - Maintains stream_id → local conn map for demuxing inbound frames back to SOCKS5 client.
-- Helper script: sets up `adb forward tcp:7777 tcp:7777`, starts mac-shim + hev-socks5-tunnel, restores default route on exit.
-- Stats viewer: `curl localhost:9999/stats | jq` — phone's stats endpoint exposed via second `adb forward tcp:9999 tcp:9999`.
+  - **Exits non-zero when carrier conn breaks** (via `carrier.Done()`), so the supervisor in `tether.sh` can restart it on phone unplug/replug.
+- `mac/tether.sh`: supervisor loop. Sets up `adb forward tcp:7777 tcp:7777` and `tcp:9999 tcp:9999`, pushes the phone-side server, starts tun2socks + mac-shim, exempts RFC1918/loopback from the tun route, restores everything on EXIT. While running, supervises mac-shim and restarts on phone re-attach.
+- `mac/tether-top` (Go binary): live view (`-c` TUI, `-s` SwiftBar plugin output).
+- `mac/swiftbar/tether.1s.sh`: SwiftBar plugin (1-sec refresh) — `exec`s `tether-top -s`.
 
-### Phone side (Android app, Kotlin)
+### Phone side **[Go, shipped]**
 
-Single-activity app. No VpnService — this is a normal app forwarding traffic that arrives on its server socket.
+Single static binary at `/data/local/tmp/tether-server`, pushed via `adb push` and started by `tether.sh` via `adb shell`. No Android app, no Termux, no root.
 
 - **Frame server** on `0.0.0.0:7777` (only reachable via USB):
   - Single carrier conn per Mac client. Multiplexes many streams.
-  - On `open-tcp(host,port)`: opens native `Socket(host, port)`, sends `open-ack` or `open-err`, then bridges `tcp-data` ↔ socket bytes.
-  - On `open-udp(host,port)`: opens native `DatagramSocket`, sends `open-ack`, then bridges `udp-data` ↔ datagrams. Idle timeout 60s.
+  - On `open-tcp(host,port)`: `net.Dial("tcp", "host:port")`, sends `open-ack` or `open-err`, then bridges `tcp-data` ↔ socket bytes.
+  - On `open-udp(host,port)`: `net.ListenUDP`, sends `open-ack`, then bridges `udp-data` ↔ datagrams. Idle timeout 60s.
 - **Stats collector**: per-stream record on open/close.
   - 5-tuple (dst host:port, proto), start/end time, bytes up/down
-  - TCP: native socket connect latency (open-tcp received → connected)
-  - First-byte time (open-ack sent → first downstream byte arrives)
+  - TCP: native socket connect latency
+  - First-byte time
   - Errors: connect failures, timeouts, resets — categorized
+- **Live counters** (`go/cmd/tether-server/live.go`):
+  - Per-second rolling totals across last 60 seconds → sparkline.
+  - Per-(proto, port) cumulative byte counters → /live `proto` block.
+  - Errors ring (last 50).
+  - Pseudo-protocols: `udp:53` → `dns`, `udp:443` → `quic`.
 - **HTTP stats endpoint** on `127.0.0.1:9999`:
   - `GET /stats` → JSON dump of recent flows (ring buffer, last N=1000)
   - `GET /summary` → aggregates: p50/p95/p99 connect latency per dest, throughput, error counts
-- **UI**: start/stop toggle, current stream count, total bytes.
+  - `GET /live` → current bps total + per-proto-port breakdown + 60s sparkline (up/down) + top flows by bytes + recent errors.
+- **Persistence**: Flow ring + errors saved to `/data/local/tmp/tether.state.json` every 30s and on SIGTERM. Loaded on startup. Live cumul counters intentionally NOT persisted (would distort bps deltas on restart).
+- **No UI**: phone-side is headless; users view stats via `tether-top` or `curl localhost:9999/...`.
 
 ### Stats schema
 
