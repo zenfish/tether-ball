@@ -27,18 +27,54 @@ SHUTTING_DOWN=0
 cleanup() {
     echo ""
     echo ">> teardown"
+    # 1. Mac-shim
     [ -n "${SHIM_PID}" ] && kill "${SHIM_PID}" 2>/dev/null || true
-    [ -n "${TUN_PID}"  ] && sudo kill "${TUN_PID}"  2>/dev/null || true
-    sudo pkill -f "tun2socks .*${TUN}" 2>/dev/null || true
     pkill -f tether-shim 2>/dev/null || true
+
+    # 2. tun2socks: TERM, then KILL if still alive — until utun9 closes,
+    #    routes via it can't be reliably reclaimed by the original default.
+    [ -n "${TUN_PID}"  ] && sudo kill -TERM "${TUN_PID}" 2>/dev/null || true
+    sudo pkill -TERM -f "tun2socks .*${TUN}" 2>/dev/null || true
+    sleep 0.3
+    [ -n "${TUN_PID}"  ] && sudo kill -KILL "${TUN_PID}" 2>/dev/null || true
+    sudo pkill -KILL -f "tun2socks .*${TUN}" 2>/dev/null || true
+
+    # 3. Phone side
     adb shell pkill tether-server 2>/dev/null || true
     adb forward --remove tcp:${FRAME_PORT} 2>/dev/null || true
     adb forward --remove tcp:${STATS_PORT} 2>/dev/null || true
-    sudo route -n delete -net 0.0.0.0/1 -interface ${TUN} 2>/dev/null || true
+
+    # 4. Delete OUR explicit half-default routes
+    sudo route -n delete -net 0.0.0.0/1   -interface ${TUN} 2>/dev/null || true
     sudo route -n delete -net 128.0.0.0/1 -interface ${TUN} 2>/dev/null || true
+
+    # 5. Defensive: sweep ANY remaining routes whose interface is utun.
+    #    `netstat -rn -f inet` columns: Destination Gateway Flags ... Netif (last).
+    netstat -rn -f inet 2>/dev/null | awk -v tun="${TUN}" '
+        NF >= 4 && $NF == tun { print $1 }
+    ' | while read -r net; do
+        sudo route -n delete -net  "${net}" 2>/dev/null || \
+        sudo route -n delete -host "${net}" 2>/dev/null || true
+    done
+
+    # 6. Exempt routes we added on the default interface
     for net in "${EXEMPT_NETS[@]}"; do
         sudo route -n delete -net "${net}" >/dev/null 2>&1 || true
     done
+
+    # 7. Take the tun down (kernel destroys utun when last fd closes;
+    #    ifconfig down is a belt-and-braces nudge in case tun2socks lingered).
+    sudo ifconfig ${TUN} down 2>/dev/null || true
+
+    # 8. Verify default route was restored. If still pointing at the tun,
+    #    something held it open — surface this loudly so user knows.
+    local final_if
+    final_if="$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}')"
+    if [ "${final_if}" = "${TUN}" ]; then
+        echo "   !! default route still on ${TUN} — try: sudo route delete default; sudo route add default -interface <yourif>"
+    else
+        echo "   default route restored to: ${final_if:-unknown}"
+    fi
 }
 
 on_signal() {
