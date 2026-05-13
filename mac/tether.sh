@@ -53,19 +53,28 @@ trap on_signal INT TERM
 
 [ -x "${TUN2SOCKS}" ] || { echo "tun2socks not found at ${TUN2SOCKS}"; exit 1; }
 
+push_and_restart_server() {
+    # Always push fresh binary and restart, killing any prior instance.
+    # Use this on initial startup and any time the local binary may have changed.
+    echo ">> kill any existing tether-server on phone"
+    adb shell pkill tether-server 2>/dev/null || true
+    sleep 0.3
+    echo ">> push tether-server to phone"
+    adb push "${DIR}/tether-server" /data/local/tmp/tether-server
+    adb shell chmod 755 /data/local/tmp/tether-server
+    echo ">> start tether-server on phone"
+    adb shell "nohup /data/local/tmp/tether-server >/data/local/tmp/tether.log 2>&1 &"
+    sleep 1
+}
+
 ensure_phone_running() {
-    # Push server if missing, start if not running. Idempotent.
-    if ! adb shell "test -x /data/local/tmp/tether-server" 2>/dev/null; then
-        echo ">> push tether-server to phone"
-        adb push "${DIR}/tether-server" /data/local/tmp/tether-server
-        adb shell chmod 755 /data/local/tmp/tether-server
-    fi
+    # Used during supervisor reattach. Don't push (server typically survives
+    # USB unplug via nohup). Only start if the process actually died.
     if ! adb shell pgrep tether-server >/dev/null 2>&1; then
-        echo ">> start tether-server on phone"
-        adb shell "nohup /data/local/tmp/tether-server >/data/local/tmp/tether.log 2>&1 &"
-        sleep 1
+        echo ">> tether-server not running, starting it"
+        push_and_restart_server
     else
-        echo ">> tether-server already running on phone"
+        echo ">> tether-server still running on phone"
     fi
 }
 
@@ -80,7 +89,7 @@ echo ">> default iface: ${DEFIF}"
 # --- one-time tun setup (survives phone reconnects) ---
 echo ">> waiting for phone (adb)"
 adb wait-for-device
-ensure_phone_running
+push_and_restart_server
 setup_forwards
 
 echo ">> start mac-shim (initial)"
