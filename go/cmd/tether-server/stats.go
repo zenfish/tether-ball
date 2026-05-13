@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sort"
 	"sync"
+	"time"
 )
 
 type Flow struct {
@@ -115,16 +116,16 @@ func pct(sorted []int64, p float64) int64 {
 	return sorted[idx]
 }
 
-// topFlowsByBytes returns up to n flows from the recorder, sorted by total
-// bytes transferred descending. Picks from the LAST N=200 flows so we
-// emphasize recent activity over ancient ring buffer contents.
-func topFlowsByBytes(all []Flow, n int) []TopFlow {
-	const lookback = 200
-	start := 0
-	if len(all) > lookback {
-		start = len(all) - lookback
+// topFlowsByBytes returns up to n flows whose `started_ms` is within the
+// last `windowSecs` seconds, sorted by total bytes transferred descending.
+func topFlowsByBytes(all []Flow, n int, windowSecs int64) []TopFlow {
+	cutoff := time.Now().UnixMilli() - windowSecs*1000
+	window := make([]Flow, 0, len(all))
+	for _, f := range all {
+		if f.StartedMs >= cutoff {
+			window = append(window, f)
+		}
 	}
-	window := all[start:]
 	sort.Slice(window, func(i, j int) bool {
 		return (window[i].BytesUp + window[i].BytesDown) > (window[j].BytesUp + window[j].BytesDown)
 	})
@@ -168,7 +169,7 @@ func (s *StatsServer) Serve(addr string) error {
 	mux.HandleFunc("/live", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		snap := s.live.Snapshot()
-		snap.TopFlows = topFlowsByBytes(s.rec.Snapshot(), 10)
+		snap.TopFlows = topFlowsByBytes(s.rec.Snapshot(), 10, 15*60)
 		json.NewEncoder(w).Encode(snap)
 	})
 	return http.ListenAndServe(addr, mux)

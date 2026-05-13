@@ -281,7 +281,7 @@ func runCurses() {
 		}
 
 		// Top section: title, header, totals, per-proto breakdown.
-		sb.WriteString(fmt.Sprintf("%snetwork traffic %sin%s/%sout%s    %srefresh %ds    data-from=%s%s",
+		sb.WriteString(fmt.Sprintf("%snetwork traffic %sin%s/%sout%s  ·  %srefresh %ds  ·  peak (❙) = 60s max  ·  top flows = 15m  ·  data-from=%s%s",
 			ansiBold, ansiBriRed, ansiReset+ansiBold, ansiBriBlu, ansiReset+ansiBold,
 			ansiReset+ansiDim, r.WindowSecs, *endpoint, ansiReset) + ansiCEOL + "\n")
 		// header row aligns with data rows below: 14 col label + bps + bar
@@ -328,7 +328,7 @@ func runCurses() {
 
 		// Top flows section (recent flows by bytes).
 		if len(r.TopFlows) > 0 {
-			sb.WriteString("\n" + ansiBold + " TOP FLOWS" + ansiReset + ansiCEOL + "\n")
+			sb.WriteString("\n" + ansiBold + " TOP FLOWS" + ansiReset + ansiDim + " — last 15m" + ansiReset + ansiCEOL + "\n")
 			for i, tf := range r.TopFlows {
 				if i >= 5 {
 					break
@@ -471,7 +471,7 @@ func runSwiftbar() {
 
 	if len(r.TopFlows) > 0 {
 		fmt.Println("---")
-		fmt.Println("TOP FLOWS | font=Menlo size=12")
+		fmt.Println("TOP FLOWS — last 15m | font=Menlo size=12")
 		for i, tf := range r.TopFlows {
 			if i >= 8 {
 				break
