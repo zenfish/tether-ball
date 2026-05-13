@@ -22,6 +22,8 @@ EXEMPT_NETS=(
 SHIM_PID=""
 TUN_PID=""
 
+SHUTTING_DOWN=0
+
 cleanup() {
     echo ""
     echo ">> teardown"
@@ -35,10 +37,18 @@ cleanup() {
     sudo route -n delete -net 0.0.0.0/1 -interface ${TUN} 2>/dev/null || true
     sudo route -n delete -net 128.0.0.0/1 -interface ${TUN} 2>/dev/null || true
     for net in "${EXEMPT_NETS[@]}"; do
-        sudo route -n delete -net "${net}" 2>/dev/null || true
+        sudo route -n delete -net "${net}" >/dev/null 2>&1 || true
     done
 }
-trap cleanup EXIT INT TERM
+
+on_signal() {
+    SHUTTING_DOWN=1
+    cleanup
+    exit 130
+}
+
+trap cleanup EXIT
+trap on_signal INT TERM
 
 [ -x "${TUN2SOCKS}" ] || { echo "tun2socks not found at ${TUN2SOCKS}"; exit 1; }
 
@@ -112,13 +122,16 @@ echo "   phone disconnect → auto-restart on re-attach."
 echo "   ctrl-c to stop."
 
 # --- supervisor loop: restart mac-shim when carrier dies (phone unplug/replug) ---
-while true; do
+# Each loop iteration checks SHUTTING_DOWN to bail if a signal arrived.
+while [ "$SHUTTING_DOWN" -eq 0 ]; do
     if ! kill -0 "${SHIM_PID}" 2>/dev/null; then
         echo ""
-        echo ">> mac-shim exited; waiting for phone to re-attach..."
+        echo ">> mac-shim exited; waiting for phone to re-attach (ctrl-c to quit)..."
         adb forward --remove tcp:${FRAME_PORT} 2>/dev/null || true
         adb forward --remove tcp:${STATS_PORT} 2>/dev/null || true
+        # adb wait-for-device blocks; signal will interrupt it via on_signal trap.
         adb wait-for-device
+        [ "$SHUTTING_DOWN" -eq 1 ] && break
         ensure_phone_running
         setup_forwards
         echo ">> restart mac-shim"
