@@ -281,21 +281,24 @@ func runCurses() {
 		}
 
 		// Top section: title, header, totals, per-proto breakdown.
-		sb.WriteString(ansiBold + fmt.Sprintf("tether-top  window=%ds  endpoint=%s", r.WindowSecs, *endpoint) + ansiReset + ansiCEOL + "\n")
+		sb.WriteString(fmt.Sprintf("%snetwork traffic %sin%s/%sout%s    %srefresh %ds    data-from=%s%s",
+			ansiBold, ansiBriRed, ansiReset+ansiBold, ansiBriBlu, ansiReset+ansiBold,
+			ansiReset+ansiDim, r.WindowSecs, *endpoint, ansiReset) + ansiCEOL + "\n")
 		// header row aligns with data rows below: 14 col label + bps + bar
-		sb.WriteString(fmt.Sprintf("              %sup%s          %sdown%s",
+		sb.WriteString(fmt.Sprintf("              %sin%s          %sout%s",
 			ansiBriRed, ansiReset, ansiBriBlu, ansiReset) + ansiCEOL + "\n")
 		sb.WriteString(strings.Repeat("─", 70) + ansiCEOL + "\n")
 		sb.WriteString(fmt.Sprintf(" %sTOTAL%s        %s%-9s %s%s   %s%-9s %s%s",
 			ansiBold, ansiReset,
 			ansiBriRed, humanBps(r.UpBps), bar(r.UpBps, r.PeakUpBps), ansiReset,
 			ansiBriBlu, humanBps(r.DownBps), bar(r.DownBps, r.PeakDownBps), ansiReset) + ansiCEOL + "\n")
-		// 60s sparklines under TOTAL
+		// blank line between TOTAL VU bars and 60s sparklines
+		sb.WriteString(ansiCEOL + "\n")
 		if len(r.SparkUp) > 0 || len(r.SparkDown) > 0 {
 			sb.WriteString(fmt.Sprintf("              %s%-9s%s %s%s%s",
-				ansiDim, "60s ▲", ansiReset, ansiBriRed, sparkline(r.SparkUp), ansiReset) + ansiCEOL + "\n")
+				ansiDim, "60s in", ansiReset, ansiBriRed, sparkline(r.SparkUp), ansiReset) + ansiCEOL + "\n")
 			sb.WriteString(fmt.Sprintf("              %s%-9s%s %s%s%s",
-				ansiDim, "60s ▼", ansiReset, ansiBriBlu, sparkline(r.SparkDown), ansiReset) + ansiCEOL + "\n")
+				ansiDim, "60s out", ansiReset, ansiBriBlu, sparkline(r.SparkDown), ansiReset) + ansiCEOL + "\n")
 		}
 
 		protos := []string{}

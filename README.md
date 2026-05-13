@@ -73,6 +73,14 @@ curl -s http://localhost:9999/summary | jq
 curl -s http://localhost:9999/stats   | jq '.[-10:]'
 ```
 
+## Glossary
+
+**Flow.** A single connection's lifetime. For TCP: one socket open → close. For UDP: a sequence of datagrams between the same `(host, port)` destination, expired by an idle timeout (60s default). One flow = one row in `/stats` = one native socket the phone opened on your behalf. Stats per flow: bytes up/down, connect latency, first-byte latency, error if any.
+
+**Stream.** Same idea on the wire. One flow on the phone = one stream in the frame protocol = one `stream_id`. Mac-shim allocates stream IDs as Mac apps open connections; phone opens a corresponding native socket and shovels bytes both ways through the carrier conn.
+
+**Carrier.** The single TCP connection between mac-shim and tether-server (over `adb forward tcp:7777`). All streams are multiplexed onto it. When the phone unplugs, the carrier breaks; mac-shim exits non-zero and `tether.sh`'s supervisor restarts it on re-attach.
+
 ## Frame protocol
 
 ```
