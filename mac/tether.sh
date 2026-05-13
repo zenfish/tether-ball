@@ -43,6 +43,7 @@ cleanup() {
 
 on_signal() {
     SHUTTING_DOWN=1
+    trap - EXIT       # don't double-fire cleanup
     cleanup
     exit 130
 }

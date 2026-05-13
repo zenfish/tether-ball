@@ -117,15 +117,19 @@ func (l *Live) snapshotTick() {
 }
 
 type LivePort struct {
-	Port    int   `json:"port"`
-	UpBps   int64 `json:"up_bps"`
-	DownBps int64 `json:"down_bps"`
+	Port        int   `json:"port"`
+	UpBps       int64 `json:"up_bps"`
+	DownBps     int64 `json:"down_bps"`
+	PeakUpBps   int64 `json:"peak_up_bps"`
+	PeakDownBps int64 `json:"peak_down_bps"`
 }
 
 type LiveProto struct {
-	UpBps   int64      `json:"up_bps"`
-	DownBps int64      `json:"down_bps"`
-	Ports   []LivePort `json:"ports"`
+	UpBps       int64      `json:"up_bps"`
+	DownBps     int64      `json:"down_bps"`
+	PeakUpBps   int64      `json:"peak_up_bps"`
+	PeakDownBps int64      `json:"peak_down_bps"`
+	Ports       []LivePort `json:"ports"`
 }
 
 type TopFlow struct {
@@ -138,6 +142,8 @@ type TopFlow struct {
 type LiveResp struct {
 	UpBps        int64                `json:"up_bps"`
 	DownBps      int64                `json:"down_bps"`
+	PeakUpBps    int64                `json:"peak_up_bps"`
+	PeakDownBps  int64                `json:"peak_down_bps"`
 	WindowSecs   int                  `json:"window_secs"`
 	Proto        map[string]LiveProto `json:"proto"`
 	SparkUp      []int64              `json:"spark_up"`   // per-second up bps, len <= sparkLength
@@ -188,12 +194,38 @@ func (l *Live) Snapshot() LiveResp {
 		deltas[aggKey{Proto: k.Proto, Port: k.Port}] = counter{up: du / dt, down: dd / dt}
 	}
 
+	// Per-(proto,port) peak over the full sparkLength window: walk consecutive
+	// history pairs and track the max per-second bps.
+	peaks := map[aggKey]counter{}
+	for i := 1; i < len(hist); i++ {
+		prev := hist[i-1]
+		cur := hist[i]
+		for k, n := range cur {
+			o := prev[bucketKey{Proto: k.Proto, Port: k.Port}]
+			du := n.up - o.up
+			dd := n.down - o.down
+			if du < 0 { du = 0 }
+			if dd < 0 { dd = 0 }
+			ak := aggKey{Proto: k.Proto, Port: k.Port}
+			p := peaks[ak]
+			if du > p.up { p.up = du }
+			if dd > p.down { p.down = dd }
+			peaks[ak] = p
+		}
+	}
+
 	protoTotals := map[string]LiveProto{}
 	for k, c := range deltas {
 		p := protoTotals[k.Proto]
 		p.UpBps += c.up
 		p.DownBps += c.down
-		p.Ports = append(p.Ports, LivePort{Port: k.Port, UpBps: c.up, DownBps: c.down})
+		pk := peaks[k]
+		p.PeakUpBps += pk.up
+		p.PeakDownBps += pk.down
+		p.Ports = append(p.Ports, LivePort{
+			Port: k.Port, UpBps: c.up, DownBps: c.down,
+			PeakUpBps: pk.up, PeakDownBps: pk.down,
+		})
 		protoTotals[k.Proto] = p
 	}
 	for proto, lp := range protoTotals {
@@ -210,6 +242,17 @@ func (l *Live) Snapshot() LiveResp {
 		for i := 1; i < len(totals); i++ {
 			resp.SparkUp = append(resp.SparkUp, totals[i].up-totals[i-1].up)
 			resp.SparkDown = append(resp.SparkDown, totals[i].down-totals[i-1].down)
+		}
+	}
+	// Total peak = max over the 60s spark.
+	for _, v := range resp.SparkUp {
+		if v > resp.PeakUpBps {
+			resp.PeakUpBps = v
+		}
+	}
+	for _, v := range resp.SparkDown {
+		if v > resp.PeakDownBps {
+			resp.PeakDownBps = v
 		}
 	}
 	return resp

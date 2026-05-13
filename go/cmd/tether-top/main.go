@@ -17,26 +17,45 @@ import (
 	"unsafe"
 )
 
-// bar renders a 10-cell VU bar on a log10-decade scale:
-//   0      → 0 cells
-//   1 B    → 1 cell
-//   1 K    → 4 cells
-//   1 M    → 7 cells
-//   1 G    → 10 cells
-func bar(bps int64) string {
-	const filled = "▮"
-	const empty = "▯"
-	cells := 0
-	if bps > 0 {
-		cells = int(math.Floor(math.Log10(float64(bps)))) + 1
-		if cells < 0 {
-			cells = 0
-		}
-		if cells > 10 {
-			cells = 10
+// bpsCells maps bps → 0..10 cells on a log10-decade scale.
+//   0   → 0 cells
+//   1 B → 1 cell
+//   1 K → 4 cells
+//   1 M → 7 cells
+//   1 G → 10 cells
+func bpsCells(bps int64) int {
+	if bps <= 0 {
+		return 0
+	}
+	c := int(math.Floor(math.Log10(float64(bps)))) + 1
+	if c < 0 {
+		return 0
+	}
+	if c > 10 {
+		return 10
+	}
+	return c
+}
+
+// bar renders a 10-cell VU bar with a peak-hold marker.
+//   ▮ filled cell (current)
+//   ▯ empty cell
+//   ❙ peak marker (only when peak cells > current cells)
+func bar(curBps, peakBps int64) string {
+	cur := bpsCells(curBps)
+	peak := bpsCells(peakBps)
+	cells := make([]rune, 10)
+	for i := 0; i < 10; i++ {
+		if i < cur {
+			cells[i] = '▮'
+		} else {
+			cells[i] = '▯'
 		}
 	}
-	return strings.Repeat(filled, cells) + strings.Repeat(empty, 10-cells)
+	if peak > cur && peak >= 1 && peak <= 10 {
+		cells[peak-1] = '❙'
+	}
+	return string(cells)
 }
 
 var (
@@ -72,15 +91,19 @@ func main() {
 }
 
 type LivePort struct {
-	Port    int   `json:"port"`
-	UpBps   int64 `json:"up_bps"`
-	DownBps int64 `json:"down_bps"`
+	Port        int   `json:"port"`
+	UpBps       int64 `json:"up_bps"`
+	DownBps     int64 `json:"down_bps"`
+	PeakUpBps   int64 `json:"peak_up_bps"`
+	PeakDownBps int64 `json:"peak_down_bps"`
 }
 
 type LiveProto struct {
-	UpBps   int64      `json:"up_bps"`
-	DownBps int64      `json:"down_bps"`
-	Ports   []LivePort `json:"ports"`
+	UpBps       int64      `json:"up_bps"`
+	DownBps     int64      `json:"down_bps"`
+	PeakUpBps   int64      `json:"peak_up_bps"`
+	PeakDownBps int64      `json:"peak_down_bps"`
+	Ports       []LivePort `json:"ports"`
 }
 
 type ErrEntry struct {
@@ -100,6 +123,8 @@ type TopFlow struct {
 type LiveResp struct {
 	UpBps        int64                `json:"up_bps"`
 	DownBps      int64                `json:"down_bps"`
+	PeakUpBps    int64                `json:"peak_up_bps"`
+	PeakDownBps  int64                `json:"peak_down_bps"`
 	WindowSecs   int                  `json:"window_secs"`
 	Proto        map[string]LiveProto `json:"proto"`
 	SparkUp      []int64              `json:"spark_up"`
@@ -263,8 +288,8 @@ func runCurses() {
 		sb.WriteString(strings.Repeat("─", 70) + ansiCEOL + "\n")
 		sb.WriteString(fmt.Sprintf(" %sTOTAL%s        %s%-9s %s%s   %s%-9s %s%s",
 			ansiBold, ansiReset,
-			ansiBriRed, humanBps(r.UpBps), bar(r.UpBps), ansiReset,
-			ansiBriBlu, humanBps(r.DownBps), bar(r.DownBps), ansiReset) + ansiCEOL + "\n")
+			ansiBriRed, humanBps(r.UpBps), bar(r.UpBps, r.PeakUpBps), ansiReset,
+			ansiBriBlu, humanBps(r.DownBps), bar(r.DownBps, r.PeakDownBps), ansiReset) + ansiCEOL + "\n")
 		// 60s sparklines under TOTAL
 		if len(r.SparkUp) > 0 || len(r.SparkDown) > 0 {
 			sb.WriteString(fmt.Sprintf("              %s%-9s%s %s%s%s",
@@ -283,8 +308,8 @@ func runCurses() {
 			sb.WriteString("\n")
 			sb.WriteString(fmt.Sprintf(" %s%-5s%s        %s%-9s %s%s   %s%-9s %s%s",
 				ansiBold, strings.ToUpper(p), ansiReset,
-				ansiBriRed, humanBps(pp.UpBps), bar(pp.UpBps), ansiReset,
-				ansiBriBlu, humanBps(pp.DownBps), bar(pp.DownBps), ansiReset) + ansiCEOL + "\n")
+				ansiBriRed, humanBps(pp.UpBps), bar(pp.UpBps, pp.PeakUpBps), ansiReset,
+				ansiBriBlu, humanBps(pp.DownBps), bar(pp.DownBps, pp.PeakDownBps), ansiReset) + ansiCEOL + "\n")
 			n := *topN
 			if n > len(pp.Ports) {
 				n = len(pp.Ports)
@@ -293,8 +318,8 @@ func runCurses() {
 				port := pp.Ports[i]
 				sb.WriteString(fmt.Sprintf("   %s%5d%s      %s%-9s %s%s   %s%-9s %s%s",
 					ansiDim, port.Port, ansiReset,
-					ansiBriRed, humanBps(port.UpBps), bar(port.UpBps), ansiReset,
-					ansiBriBlu, humanBps(port.DownBps), bar(port.DownBps), ansiReset) + ansiCEOL + "\n")
+					ansiBriRed, humanBps(port.UpBps), bar(port.UpBps, port.PeakUpBps), ansiReset,
+					ansiBriBlu, humanBps(port.DownBps), bar(port.DownBps, port.PeakDownBps), ansiReset) + ansiCEOL + "\n")
 			}
 		}
 
@@ -383,15 +408,15 @@ const (
 	indentTotal = "  "
 )
 
-func upLine(b int64, font string, size int, indent string) string {
+func upLine(b, peak int64, font string, size int, indent string) string {
 	left := fmt.Sprintf("%s▲ %-*s", indent, bpsWidth, strings.TrimSpace(humanBps(b)))
 	return fmt.Sprintf("%-16s %s | color=%s font=%s size=%d",
-		left, bar(b), colorUp, font, size)
+		left, bar(b, peak), colorUp, font, size)
 }
-func downLine(b int64, font string, size int, indent string) string {
+func downLine(b, peak int64, font string, size int, indent string) string {
 	left := fmt.Sprintf("%s▼ %-*s", indent, bpsWidth, strings.TrimSpace(humanBps(b)))
 	return fmt.Sprintf("%-16s %s | color=%s font=%s size=%d",
-		left, bar(b), colorDown, font, size)
+		left, bar(b, peak), colorDown, font, size)
 }
 
 func runSwiftbar() {
@@ -403,11 +428,11 @@ func runSwiftbar() {
 		return
 	}
 
-	// Menubar label: 2 stacked lines, colored, with VU bars.
+	// Menubar label: 2 stacked lines, colored, with VU bars + peak hold.
 	fmt.Printf("▲ %-8s %s | color=%s font=Menlo size=10\n",
-		strings.TrimSpace(humanBps(r.UpBps)), bar(r.UpBps), colorUp)
+		strings.TrimSpace(humanBps(r.UpBps)), bar(r.UpBps, r.PeakUpBps), colorUp)
 	fmt.Printf("▼ %-8s %s | color=%s font=Menlo size=10\n",
-		strings.TrimSpace(humanBps(r.DownBps)), bar(r.DownBps), colorDown)
+		strings.TrimSpace(humanBps(r.DownBps)), bar(r.DownBps, r.PeakDownBps), colorDown)
 
 	fmt.Println("---")
 	fmt.Printf("window: %ds | color=%s font=Menlo size=11\n", r.WindowSecs, colorDim)
@@ -416,8 +441,8 @@ func runSwiftbar() {
 		fmt.Printf("60s ▼ %s | color=%s font=Menlo size=11\n", sparkline(r.SparkDown), colorDown)
 	}
 	fmt.Printf("TOTAL\n")
-	fmt.Println(upLine(r.UpBps, "Menlo", 13, indentTotal))
-	fmt.Println(downLine(r.DownBps, "Menlo", 13, indentTotal))
+	fmt.Println(upLine(r.UpBps, r.PeakUpBps, "Menlo", 13, indentTotal))
+	fmt.Println(downLine(r.DownBps, r.PeakDownBps, "Menlo", 13, indentTotal))
 
 	protos := []string{}
 	for p := range r.Proto {
@@ -427,8 +452,8 @@ func runSwiftbar() {
 	for _, p := range protos {
 		pp := r.Proto[p]
 		fmt.Printf("%s\n", strings.ToUpper(p))
-		fmt.Println(upLine(pp.UpBps, "Menlo", 13, indentProto))
-		fmt.Println(downLine(pp.DownBps, "Menlo", 13, indentProto))
+		fmt.Println(upLine(pp.UpBps, pp.PeakUpBps, "Menlo", 13, indentProto))
+		fmt.Println(downLine(pp.DownBps, pp.PeakDownBps, "Menlo", 13, indentProto))
 		n := *topN
 		if n > len(pp.Ports) {
 			n = len(pp.Ports)
@@ -436,8 +461,8 @@ func runSwiftbar() {
 		for i := 0; i < n; i++ {
 			port := pp.Ports[i]
 			fmt.Printf("  %d | color=%s font=Menlo size=11\n", port.Port, colorDim)
-			fmt.Println(upLine(port.UpBps, "Menlo", 11, indentPort))
-			fmt.Println(downLine(port.DownBps, "Menlo", 11, indentPort))
+			fmt.Println(upLine(port.UpBps, port.PeakUpBps, "Menlo", 11, indentPort))
+			fmt.Println(downLine(port.DownBps, port.PeakDownBps, "Menlo", 11, indentPort))
 		}
 	}
 
